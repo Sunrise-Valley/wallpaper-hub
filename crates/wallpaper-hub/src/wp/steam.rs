@@ -1306,6 +1306,150 @@ mod tests {
         assert_eq!(decompress_manifest_limit(b"plain", 5).unwrap(), b"plain");
     }
 
+    /// 最小 PKGV0002 包（只给依赖扫描器读 scene.json 用）。
+    fn write_dep_probe_pkg(dir: &Path, scene_json: &str) {
+        let entries = [("scene.json", scene_json.as_bytes())];
+        let magic = b"PKGV0002";
+        let mut out = Vec::new();
+        out.extend_from_slice(&(magic.len() as u32).to_le_bytes());
+        out.extend_from_slice(magic);
+        out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        let mut off = 0u32;
+        for (name, data) in entries {
+            out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&off.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            off += data.len() as u32;
+        }
+        for (_, data) in entries {
+            out.extend_from_slice(data);
+        }
+        fs::write(dir.join("scene.pkg"), out).unwrap();
+    }
+
+    /// 真网络测试（**默认忽略**）：用本机已保存的账号验证依赖下载端到端：
+    /// ① 无效条目真实失败、隔离目录清理、任务移除（界面「重试」的前提）；
+    /// ② 以 `DownloadKind::Dependency` 下载真实工坊素材 B（默认 `2098390419`
+    ///    "Asset : Basic Clouds Movement"），确认导入壁纸库根、隔离目录清理；
+    /// ③ 合成 A 引用 B：B 不在库根时被扫描为缺失，B 落盘后界面过滤（resolve_id）
+    ///    不再提示——与 `AppModel::scan_missing_deps` 同一判据。
+    ///
+    /// 运行（Docker 内用已保存 token）：
+    /// `WPHUB_TEST_DEP_ID=2098390419 cargo test --release -p wallpaper-hub -- --ignored manual_dependency_download_e2e`
+    #[test]
+    #[ignore = "hits Steam with the saved account and downloads a real workshop dependency"]
+    fn manual_dependency_download_e2e() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *TX.lock().unwrap() = Some(tx);
+        JOBS.lock().unwrap().clear();
+        let id = std::env::var("WPHUB_TEST_DEP_ID").unwrap_or_else(|_| "2098390419".to_string());
+        let root = std::env::var_os("WPHUB_TEST_LIB_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("wphub-dep-e2e-lib"));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        // ① 无效条目：真实请求失败，隔离目录清理，任务表移除。
+        let bad = "9999999999".to_string();
+        start_download(bad.clone(), root.clone(), DownloadKind::Dependency)
+            .expect("start invalid-id dependency download");
+        let err = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(90), async {
+                    loop {
+                        match rx.recv().await {
+                            Some(Event::Failed { id: rid, error }) if rid == bad => return error,
+                            Some(Event::Done { id: rid, .. }) if rid == bad => {
+                                panic!("无效条目不应下载成功")
+                            }
+                            Some(Event::Cancelled { id: rid }) if rid == bad => {
+                                panic!("无效条目不应被取消")
+                            }
+                            Some(_) => {}
+                            None => panic!("事件通道关闭"),
+                        }
+                    }
+                })
+                .await
+                .expect("无效条目 90 秒内未失败")
+            });
+        eprintln!("[e2e] 无效条目失败（符合预期）：{err}");
+        assert!(!cache_root().join(&bad).exists(), "失败后隔离目录必须清理");
+        assert!(
+            !JOBS.lock().unwrap().iter().any(|j| j.id == bad),
+            "失败后任务必须从并发表移除"
+        );
+
+        // ② 真实下载 B（Dependency 模式）。
+        start_download(id.clone(), root.clone(), DownloadKind::Dependency)
+            .expect("start dependency download");
+        let (dir, deps) = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(180), async {
+                    loop {
+                        match rx.recv().await {
+                            Some(Event::Done { id: rid, dir, deps }) if rid == id => {
+                                return (dir, deps)
+                            }
+                            Some(Event::Failed { id: rid, error }) if rid == id => {
+                                panic!("依赖下载失败：{error}")
+                            }
+                            Some(Event::Cancelled { id: rid }) if rid == id => {
+                                panic!("依赖下载被取消")
+                            }
+                            Some(_) => {}
+                            None => panic!("事件通道关闭"),
+                        }
+                    }
+                })
+                .await
+                .expect("依赖下载 180 秒超时")
+            });
+        eprintln!("[e2e] 依赖 {id} 下载完成 → {} deps={deps:?}", dir.display());
+        assert!(dir.is_dir(), "导入目录必须存在");
+        assert!(!cache_root().join(&id).exists(), "成功后隔离目录必须清理");
+        assert_eq!(
+            crate::wp::library::resolve_id_in(&[root.clone()], &id),
+            Some(dir.clone()),
+            "导入后必须能被库根按 id 解析"
+        );
+
+        // ③ 合成 A 引用 B：缺 B 时扫描出来，B 落盘后界面过滤为空；移走 B 又出现。
+        let a_dir = root.join("test-a-missing-dep");
+        let _ = fs::remove_dir_all(&a_dir);
+        fs::create_dir_all(&a_dir).unwrap();
+        let scene = format!(
+            r#"{{"objects":[],"image":"materials/workshop/{id}/cloud.tex"}}"#
+        );
+        write_dep_probe_pkg(&a_dir, &scene);
+        let scan_missing = |root: &Path| -> Vec<String> {
+            let roots = [root.to_path_buf()];
+            crate::wp::deps::missing_workshop_deps(&a_dir, "test-a-missing-dep")
+                .into_iter()
+                .filter(|d| crate::wp::library::resolve_id_in(&roots, d).is_none())
+                .collect()
+        };
+        assert!(
+            scan_missing(&root).is_empty(),
+            "B 已在库根时缺失列表应为空"
+        );
+        let moved = root.join(".b-hidden");
+        fs::rename(&dir, &moved).unwrap();
+        assert_eq!(
+            scan_missing(&root),
+            vec![id.clone()],
+            "B 不在库根时必须列出 B（证明扫描不是空转）"
+        );
+        fs::rename(&moved, &dir).unwrap();
+        assert!(scan_missing(&root).is_empty());
+        eprintln!("[e2e] 依赖扫描/落盘判据通过（缺 B → [{}]，B 存在 → []）", id);
+    }
+
     /// 真网络测试（**默认忽略**）：用本机已保存的账号下载一个较大的工坊条目，
     /// 收到第一笔进度后取消，确认取消事件、任务表清空、隔离目录被删。
     ///

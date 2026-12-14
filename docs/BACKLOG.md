@@ -2,7 +2,7 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
-## 已完成（包含在 v1.1.5）
+## 已完成（包含在 v1.1.6）
 
 - 壁纸默认库改为 `~/Pictures/Wallpapers`；旧 `~/Templates` 作为次级根；设置页显示实际
   路径并带「打开壁纸目录」。
@@ -101,16 +101,18 @@
   - 属性页（`--select-id demo-3`）：显示「跨工坊依赖」段、说明与「下载」入口。
   - 自包含壁纸（`--select-id 9990002`）：属性页不出现依赖段；全程未出现扫码/
     登录/网络错误，未点下载时本地扫描不发起工坊下载请求。
-  - 仍待：真实 Steam 账号端到端下载 B 并在界面观察 A 自动重载（需账号下载，
-    本轮未触发；代码路径与 `playing_matches_dir` 单测已核对）。
+  - 当时仍待：真实 Steam 账号端到端下载 B 并在界面观察 A 自动重载（需账号下载，
+    本轮未触发；代码路径与 `playing_matches_dir` 单测已核对）。2026-12-14 已用
+    Docker 补测真实账号下载/失败隔离/依赖解析，见「Docker 补充验证」。
 - **P2 第 9 项（自启动）**：本机只有 COSMIC 会话，不能做真实 KDE 重登；改为核对
   Debian `plasma-workspace` 5.27.5（Bookworm）与 6.3.6 包内
   `/usr/lib/systemd/user/plasma-workspace.target`：两者都由 Plasma 会话启动且
   `Requires/BindsTo=graphical-session.target`、`Before=xdg-desktop-autostart.target`；
   `WantedBy=graphical-session.target plasma-workspace.target` 的 enable 会生成对应
   `*.wants` 链接；`systemd-analyze verify --user` 与两份 unit 通过；README 中英文已
-  写明 `enable` 同时覆盖 COSMIC/wlroots 与 KDE Plasma 5.27/6。真实 KDE 会话重登
-  仍建议在有 KDE 的环境补测。
+  写明 `enable` 同时覆盖 COSMIC/wlroots 与 KDE Plasma 5.27/6。真实 KDE 容器测试
+  在 2026-12-14 Docker 补测中暴露并修复了一个 ordering cycle，见「Docker 补充验证」；
+  带真实图形会话的重登仍需在有 KDE 的机器上观察窗口实际出现。
 - **P2 第 10 项（视频贴图）**：① 离线 `3704273480` 1280×720 `--t 0/0.5/1.0/1.5/3.0/
   5.0`：图层数 17（开）vs 15（`WE_VIDEO_TEX=0`），鸟群 bbox 随时间从右侧飞过画面；
   t=0 第 0 帧全绿被色键完全抠除（与关闭时逐字节一致）；C 解码帧与 ffmpeg 抽帧尺寸/
@@ -126,6 +128,52 @@
   只命中 5 个复杂场景，其中 370 `fuse` 最大差 1/255，286 最大 9，288 少量像素 ≤23；
   其余场景输出不变。30 fps（144 Hz 吸附 28.8）档在无遮挡桌面上 GPU 余量充足（15.7 ms /
   34.7 ms 预算），本机遮挡环境受合成器 frame 回调节流，未单独复测 28.8。
+
+## Docker 补充验证（2026-12-14）
+
+- **环境**：主机安装 `docker.io 28.5.2`；测试镜像 `wphub-test-sid`（Debian sid +
+  `ca-certificates`）用于 Steam 测试，`wphub-test-plasma6`（Debian 13 trixie +
+  systemd 257 + `plasma-workspace 4:6.3.6-2`）用于自启动测试；脚本与日志在
+  `scratch/diag/docker-tests/`（未入库）。
+- **P2 第 6 项 — Steam 真实账号依赖下载端到端**：新增 ignored 测试
+  `wp::steam::tests::manual_dependency_download_e2e`（`crates/wallpaper-hub/src/wp/steam.rs`），
+  在容器内只用本机 token 的临时副本（挂载只读 → 复制进容器 `/tmp`，不写入仓库/日志）：
+  1. 无效条目 `9999999999` 以 `DownloadKind::Dependency` 真实请求 → 收到 `Event::Failed`
+     （`这个工坊条目没有可下载的 Steam 内容（可能是外链或已失效）`）、隔离目录清理、
+     `JOBS` 移除；
+  2. 真实账号下载工坊素材 `2098390419`（Asset: Basic Clouds Movement，10 个文件 /
+     2.5 MB）→ 导入库根、隔离目录清理、`library::resolve_id_in` 可解析、`deps=[]`；
+  3. 合成 A 引用 B 的 `.tex`：B 在库根时 `missing_workshop_deps` 过滤后为空；移走 B
+     后列出 `[2098390419]`；放回恢复为空。
+  结果：`manual_dependency_download_e2e ... ok`（33.92 s，1 passed）。日志
+  `scratch/diag/docker-tests/steam-e2e.log`。说明：Docker 覆盖真实下载/失败隔离/落盘
+  依赖解析；图形界面里的「重试」点击与 B 完成后 A 自动重新加载仍由早先隔离 UI 截图、
+  `SteamEvent::Done` 代码路径与 `playing_matches_dir` 等单测覆盖，未做 GUI 输入自动化。
+- **P2 第 9 项 — KDE/Plasma 自启动目标（真实 Plasma 包）**：
+  - **复现 v1.1.5 的真实缺陷**：在 systemd 容器里安装 `dist/...debian13.deb` 后
+    `systemctl --user enable wallpaper-hub.service` 确实生成 `graphical-session.target.wants/`
+    与 `plasma-workspace.target.wants/` 两处链接，但 `systemd-analyze --user verify` 报
+    ordering cycle：`wallpaper-hub.service` 的 `After=graphical-session.target`（以及
+    kernel unit 的同一行）与 Plasma 的 `plasma-workspace.target`（`Before=graphical-session.target`
+    且 target 对 `.wants` 的隐式排序）冲突，启动事务把 `wallpaper-hub.service/start`
+    删除，hub 保持 `inactive`。复现日志：
+    `scratch/diag/docker-tests/kde-original-1.1.5-repro.log`。
+  - **修复**（`packaging/systemd/wallpaper-hub.service`、
+    `packaging/systemd/wallpaper-native-kernel.service`）：两 unit 不再写
+    `After=graphical-session.target`，改为
+    `After=cosmic-session.target plasma-kwin_wayland.service`（kernel 另加 hub 的
+    `After` 由 hub 自己声明），保留 `WantedBy=graphical-session.target plasma-workspace.target`；
+    缺失的桌面 unit 由 systemd 忽略。已用修改后的 unit 重打测试 deb（未替换 dist
+    发布物）并在干净容器验证：`systemd-analyze --user verify` 对 Plasma 6.3.6 与
+    5.27.5 target 均通过；`enable` 双链接存在；容器重启模拟重新登录后 lingering
+    user manager 与链接仍在；以依赖方式拉起 `plasma-workspace.target`（直接
+    `systemctl --user start` 被 `RefuseManualStart=yes` 拒绝）后，`wallpaper-hub.service`
+    被启动并执行 `/usr/bin/wallpaper-hub`（容器无 `WAYLAND_DISPLAY`，进程以 101
+    退出并按 `Restart=on-failure` 重启；日志无 ordering cycle），
+    `wallpaper-native-kernel.service` 也被拉起。日志：
+    `scratch/diag/docker-tests/kde-phase1.log`、`kde-phase2.log`。
+  - 容器无 DRM/GPU/图形会话，无法验证窗口在 Plasma 桌面真实出现；修复已随 v1.1.6
+    三套 deb 发布（v1.1.5 包内仍是旧 unit，升级到 1.1.6 即可）。
 
 ## 复核记录（2026-12-14，麻匪两图）
 
@@ -234,8 +282,12 @@
 - [x] B 完成后：清除所有指向 B 的待办、刷新列表；若 A 正在播放，重新 apply A。
 - [x] 验收（隔离环境截图）：自包含壁纸不出现提示；缺 B 时树形行和属性页入口都出现；
       不点下载不会产生任何网络请求；失败任务显示「重试」按钮。
-- [ ] 真实 Steam 账号下载 B 并在界面确认下载失败重试与 B 完成后 A 自动重新加载
-      （代码路径：`SteamEvent::Done` 清待办、刷新列表、播放中的父壁纸重新 apply）。
+- [x] Docker 真实 Steam 账号端到端（2026-12-14）：无效条目失败隔离/清理、真实素材 B
+      `2098390419` 下载（10 文件 / 2.5 MB）与库根解析、合成 A 的缺 B → `[B]` / B 落盘 →
+      `[]` 扫描判据全部通过（见「Docker 补充验证」）。
+- [ ] 图形界面手工确认：失败任务「重试」点击与 B 完成后 A 自动重新加载（Docker 无
+      显示/输入自动化；`SteamEvent::Done` 清待办、刷新列表、播放中的父壁纸重新 apply
+      由代码路径与 `playing_matches_dir` 单测覆盖）。
 
 ### 7. `we-ctl` 与安装内容一致
 
@@ -265,7 +317,12 @@
       COSMIC/wlroots 与 KDE Plasma 5.27/6。
 - [x] 验收：文档明确说明需要 `systemctl --user enable`，且 enable 会同时写入
       `graphical-session.target.wants` 与 `plasma-workspace.target.wants`。
-- [ ] 在有真实 KDE 会话的机器上重登确认自动拉起（本机仅 COSMIC，未做真实重登）。
+- [x] Docker + 真实 Plasma 6.3.6 systemd 容器（2026-12-14）：发现 v1.1.5 unit 与
+      `plasma-workspace.target` 的 ordering cycle 并修复源 unit；修复后 enable 双链接、
+      verify（6.3/5.27 target）、容器重启模拟重新登录、依赖拉起 target 并执行 hub
+      全部通过（见「Docker 补充验证」）。
+- [ ] 在带真实图形/GPU 的 KDE 会话里注销重登观察界面与内核实际出现（容器只验证到
+      systemd 目标与 ExecStart；修复已随 v1.1.6 包发布）。
 
 ### 10. `.tex` 内嵌 MP4 视频贴图
 

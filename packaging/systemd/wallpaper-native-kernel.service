@@ -5,7 +5,10 @@ Documentation=https://github.com/Sunrise-Valley/wallpaper-hub
 # it on exit (tray → Quit). It is deliberately NOT enabled at login, so closing the
 # UI also ends the background renderer (desktop-style).
 PartOf=graphical-session.target
-After=graphical-session.target
+# Same ordering rule as wallpaper-hub.service: Plasma's workspace target runs
+# Before=graphical-session.target, so an After=graphical-session.target here
+# would create a cycle through the UI unit when both are pulled by Plasma.
+After=cosmic-session.target plasma-kwin_wayland.service
 StartLimitIntervalSec=30
 StartLimitBurst=5
 

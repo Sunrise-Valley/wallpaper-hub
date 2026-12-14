@@ -4,7 +4,13 @@ Documentation=https://github.com/Sunrise-Valley/wallpaper-hub
 # The UI is optional: it browses/applies wallpapers over the kernel's control plane.
 # It is a user unit started with the graphical session; the kernel unit is pulled in.
 PartOf=graphical-session.target
-After=graphical-session.target wallpaper-native-kernel.service
+# Do NOT order this unit After=graphical-session.target: Plasma's
+# plasma-workspace.target is itself ordered Before=graphical-session.target, and
+# the WantedBy link under plasma-workspace.target.wants would then form an
+# ordering cycle (systemd drops the wallpaper-hub.service start job). Order
+# after each desktop's compositor readiness marker instead; ordering against a
+# unit that does not exist on the current desktop is ignored by systemd.
+After=cosmic-session.target plasma-kwin_wayland.service wallpaper-native-kernel.service
 Wants=wallpaper-native-kernel.service
 
 [Service]
