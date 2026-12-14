@@ -1168,6 +1168,46 @@ fn yfix_applies_for_layer(has_effect_chain: bool, plain_place: bool) -> bool {
         || std::env::var("WE_MESH_YFIX_ALL").ok().as_deref() == Some("1")
 }
 
+/// `cropoffset` 绘制位移在**当前 scene-graph 路径**下默认开不开。
+///
+/// TRS（桌面版原始 scene-graph，默认）已经把对象按 origin/size/scale 摆到正确位置，
+/// 再叠 `crop_y·scale·2` 的旧补偿只会把裁剪对象推走 —— 实测 `2887537617`：
+/// `B灯台` 下沉 402 px（台灯/电话整块看不到），前景/沙发错位又把左扶手和肘垫挡住
+/// （用户 2026-12-14「右手肘悬空」）。TRS + 关掉这条与 Windows 帧、旧兼容路径
+/// （`WE_CHAIN_MODE=old`）逐区一致；旧路径仍需要补偿。`WE_CROP=1/0` 强制开/关。
+fn crop_offset_draw_on(env: Option<&str>, trs_chain: bool) -> bool {
+    match env {
+        Some("0") => false,
+        Some("1") => true,
+        _ => !trs_chain,
+    }
+}
+
+/// `cropoffset` 的**绘制偏移**这一趟要不要加（`WE_CROP_MODE` 那套 `+crop_y·scale·2`）。
+///
+/// 三条互斥来源，任何一条成立 ⇒ 不加：
+/// * `crop == 0`：作者没写；
+/// * `yfix_here && crop_on_yfix_off`：图层空间的镜像补偿 `Δy` 已经补过同一件事；
+/// * `is_puppet_mesh && crop_mesh_on`：**puppet 网格对象的几何已经按材质裁切摆好**，
+///   再叠 crop 绘制偏移会把整块往下推。实测 `2887537617` 的 `B沙发`
+///   （puppet、0 特效、`cropoffset 0 -111.5`）：官方 Windows 录屏里靠背顶在
+///   1920×1080 下 y≈259 = 原始几何落点；加 crop ×2 后 y≈503，靠背/侧翼沉到人物
+///   腰后、左手悬空（见 `scratch/artifacts/majia-2026-12-14/`）。crop ×2 只对
+///   **平面裁剪贴图**（B灯台/B石头2 等）定标过。`WE_CROP_MESH=0` 回旧行为做 A/B。
+///
+/// 纯函数（环境开关由调用方读）⇒ 可直接单测。
+fn crop_draw_offset_applies(
+    is_puppet_mesh: bool,
+    crop: [f32; 2],
+    yfix_here: bool,
+    crop_on_yfix_off: bool,
+    crop_mesh_on: bool,
+) -> bool {
+    crop != [0.0, 0.0]
+        && !(yfix_here && crop_on_yfix_off)
+        && !(is_puppet_mesh && crop_mesh_on)
+}
+
 /// **开关（默认开）**：`blend` 若是脚本绑定对象，取**脚本求值结果**
 /// （静音 ⇒ `value × scriptproperties.minvalue`，见 `we_scene::scene::AnimationLayer::blend_weight`）。
 /// `WE_BLEND_SCRIPT=0` ⇒ 改用脚本的**输入** `value`（= 之前的口径，逐字节回退）。
@@ -2526,14 +2566,19 @@ fn mask_atlas_mode() -> u8 {
 ///
 /// # 档位
 ///
-/// * `shape`（**默认，仅骨骼网格层**）——：把水波从**覆盖/轮廓**里摘掉
-/// 内容颜色照旧按位移后的坐标采。`rgb` 取 `texCoord`（位移后）、`alpha` 取原 uv
-/// `v_TexCoord.xy`，按预乘 alpha 的 over 合回原像素并夹到 `rgb ≤ a`
-/// ⇒ **轮廓 = 静止形状**，水波的**颜色/折射流动保留**（`waterwaves` 是纯位移
-/// shader，位移一归零就什么都不剩，见 `amp0`）。
+/// * `shape` —— 把水波从**覆盖/轮廓**里摘掉，内容颜色照旧按位移后的坐标采。
+/// `rgb` 取 `texCoord`（位移后）、`alpha` 取原 uv `v_TexCoord.xy`，按预乘 alpha
+/// 的 over 合回原像素并夹到 `rgb ≤ a` ⇒ **轮廓 = 静止形状**，水波的**颜色/折射
+/// 流动保留**。⚠ 这一档在**细线上仍会留下位移重影**：原 uv 的 alpha 不动、rgb 却
+/// 从偏 1–2 px 的位置采 ⇒ 发丝/纱衣边/泳裤带旁边出现平行的浅色“撕开”线
+/// （用户 2026-12-14 圈图 + 实况录屏）。保留作 A/B。
 ///
-/// * `amp0` —— 位移项直接归零（`texCoord += vec2(0.0)`）⇒ 该趟输出 = 输入，
-/// 水波在**这一层上完全消失**。留作 A/B。
+/// * `amp0`（**默认，仅骨骼网格层**）—— 位移项直接归零
+/// （`texCoord += vec2(0.0)`）⇒ 该趟输出 = 输入，水波在**这一层上完全消失**，
+/// 头发/纱衣/泳裤带只跟骨骼动画走。依据：同一段实况帧（`3704273480`，
+/// `scene_t≈509.97` / `≈101.4`）逐帧统计，水波位移把头发区的时域标准差从
+/// 1.43 抬到 4.26（shape）/8.14（live），泳裤带区从 0.72 抬到 1.49；
+/// `amp0` 归零后重影/撕裂线消失。`WE_WAVE_NPHASE=shape|live` 可回旧口径 A/B。
 ///
 /// * `hold` —— 旧默认：只把 `g_Time` 冻成 0。**已证不够**：`sin(实测距离)`
 /// 里时间项归零后，空间项 `dot(texCoordMotion, v_Direction) * g_Scale` 仍是**满幅**
@@ -2566,7 +2611,10 @@ fn wave_nphase_mode(mesh_layer: bool) -> u8 {
         Some("shape") | Some("pin") | Some("silhouette") => 4,
         _ => {
             if mesh_layer {
-                4
+                // 2026-12-14：骨骼网格层默认不再位移水波（用户圈出的发丝/纱衣/
+                // 泳裤带“撕裂”重影在 shape/live 下都由这条位移产生；amp0 清掉，
+                // 保留纯骨骼动画）。`WE_WAVE_NPHASE=shape|live` 可回旧口径。
+                3
             } else {
                 0
             }
@@ -3810,6 +3858,155 @@ fn cross_item_parts(name: &str) -> Option<(&str, &str)> {
     Some((id, sub))
 }
 
+/// `~` / `~/x` 展开成 `home`；`home` 未知时保持原样（相对路径按当前目录理解）。
+fn expand_home_with(home: Option<&Path>, raw: &str) -> PathBuf {
+    let s = raw.trim();
+    if s == "~" {
+        return home.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(s));
+    }
+    if let Some(rest) = s.strip_prefix("~/") {
+        return home
+            .map(|h| h.join(rest))
+            .unwrap_or_else(|| PathBuf::from(s));
+    }
+    PathBuf::from(s)
+}
+
+/// 系统“图片”目录：`XDG_PICTURES_DIR` → `user-dirs.dirs` → `~/Pictures`。
+fn pictures_dir_in(home: &Path, env: Option<&std::ffi::OsStr>, user_dirs: Option<&str>) -> PathBuf {
+    if let Some(v) = env {
+        let p = PathBuf::from(v);
+        if p.is_absolute() && !v.is_empty() {
+            return p;
+        }
+    }
+    if let Some(text) = user_dirs {
+        for line in text.lines() {
+            let Some(value) = line.trim().strip_prefix("XDG_PICTURES_DIR=") else {
+                continue;
+            };
+            let value = value.trim().trim_matches('"').trim();
+            if value.is_empty() {
+                break;
+            }
+            let path = if value == "$HOME" || value == "${HOME}" {
+                home.to_path_buf()
+            } else if let Some(rest) = value
+                .strip_prefix("$HOME/")
+                .or_else(|| value.strip_prefix("${HOME}/"))
+            {
+                home.join(rest)
+            } else {
+                PathBuf::from(value)
+            };
+            if path.is_absolute() {
+                return path;
+            }
+        }
+    }
+    home.join("Pictures")
+}
+
+/// 运行时读取系统“图片”目录。
+fn pictures_dir(home: Option<&Path>) -> Option<PathBuf> {
+    let home = home?;
+    let env = std::env::var_os("XDG_PICTURES_DIR");
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    let user_dirs = std::fs::read_to_string(config_home.join("user-dirs.dirs")).ok();
+    Some(pictures_dir_in(home, env.as_deref(), user_dirs.as_deref()))
+}
+
+/// 跨工坊引用的候选库根目录（纯函数，便于单测）。
+///
+/// 顺序 = 优先级：当前场景的同级目录（A、B 同在一个库根下）→
+/// `WPHUB_LIBRARY_DIRS`（内核/界面同一份环境变量）或界面写下的状态文件 →
+/// 默认 `<图片目录>/Wallpapers` → 旧 `~/Templates` → Steam 工坊目录
+/// （标准位置 + `WE_WORKSHOP_DIR`）。
+fn cross_item_roots_impl(
+    scene_dir: &Path,
+    home: Option<&Path>,
+    pictures: Option<&Path>,
+    env_dirs: Option<&str>,
+    state_file: Option<&str>,
+    workshop_env: Option<&str>,
+) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = scene_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        out.push(parent.to_path_buf());
+    }
+    let parse = |s: &str| -> Vec<PathBuf> {
+        s.split([':', '\n', ','])
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && !p.starts_with('#'))
+            .map(|p| expand_home_with(home, p))
+            .collect()
+    };
+    let mut user: Vec<PathBuf> = env_dirs.map(parse).unwrap_or_default();
+    if user.is_empty() {
+        // 与界面/内核的规则一致：环境变量整体覆盖状态文件。
+        user = state_file.map(parse).unwrap_or_default();
+    }
+    out.extend(user);
+    if let Some(p) = pictures {
+        out.push(p.join("Wallpapers"));
+    }
+    if let Some(h) = home {
+        out.push(h.join("Templates"));
+    }
+    if let Some(w) = workshop_env {
+        let p = expand_home_with(home, w);
+        if !p.as_os_str().is_empty() {
+            out.push(p);
+        }
+    }
+    if let Some(h) = home {
+        for base in [
+            ".local/share/Steam",
+            ".steam/steam",
+            ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+        ] {
+            out.push(
+                h.join(base)
+                    .join("steamapps/workshop/content")
+                    .join("431960"),
+            );
+        }
+    }
+    let mut deduped: Vec<PathBuf> = Vec::with_capacity(out.len());
+    for p in out {
+        if !p.as_os_str().is_empty() && !deduped.contains(&p) {
+            deduped.push(p);
+        }
+    }
+    deduped
+}
+
+/// 运行时版本：读环境变量/状态文件，见 [`cross_item_roots_impl`]。
+fn cross_item_roots(scene_dir: &Path) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let env_dirs = std::env::var("WPHUB_LIBRARY_DIRS").ok();
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| home.as_ref().map(|h| h.join(".local/share")));
+    let state_file = data_home.and_then(|d| {
+        std::fs::read_to_string(d.join("wallpaper-hub/library_dirs")).ok()
+    });
+    let pictures = pictures_dir(home.as_deref());
+    let workshop_env = std::env::var("WE_WORKSHOP_DIR").ok();
+    cross_item_roots_impl(
+        scene_dir,
+        home.as_deref(),
+        pictures.as_deref(),
+        env_dirs.as_deref(),
+        state_file.as_deref(),
+        workshop_env.as_deref(),
+    )
+}
+
 /// `scene.pkg` 的读取上限。本机真实最大约 132MB；1GiB 留足余量，
 /// 同时避免损坏/恶意包一次性把内核内存吃光。
 const MAX_SCENE_PKG_BYTES: u64 = 1024 * 1024 * 1024;
@@ -3912,6 +4109,9 @@ pub struct SceneRenderer {
     /// 也可用环境变量 `WE_ANIM_TIME=<秒>` 设（等价，调试用）。
     mesh_time: Option<f32>,
     frames: u64,
+    /// 本场景目录。跨工坊引用（`workshop/<id>/...`）先在同级目录 `<parent>/<id>` 里找，
+    /// 再查库根目录；这样 A 和依赖 B 都放在 `~/Pictures/Wallpapers/<id>/` 时也能解析。
+    scene_dir: PathBuf,
     pub title: String,
     pub scene_size: (f32, f32),
     pub cover: (f32, f32, f32, f32),
@@ -4636,6 +4836,7 @@ impl SceneRenderer {
             wall_time: 0.0,
             mesh_time: None,
             frames: 0,
+            scene_dir: dir.to_path_buf(),
             title: project.title.clone(),
             scene_size: (scene_w, scene_h),
             cover: (cx0, cy0, cx1, cy1),
@@ -6390,13 +6591,19 @@ void main() {
                         .map(|v| v.get("fullscreen").and_then(|f| f.as_bool()).unwrap_or(false))
                         .unwrap_or(false);
                     // `cropoffset`（模型级，单位 = **贴图像素**）：这个模型相对对象原点的
-                    // **绘制偏移**。实测 `测试场景`：带它的对象整块偏移（`B灯台` 偏 333 屏幕
-                    // 像素，换算回贴图像素 ≈ 2×196 == cropoffset.y = -196），而不带它的
-                    // （`B背景`）位置精确到 1 像素。以前完全没读这个字段。
-                    // ⚠ 语义**尚未吃准**：实测只有 y 方向对得上（`B灯台` 294→645，应在 627），
-                    // x 方向反而偏、且让 IP 的 MAD 从 7.5470 退到 15.87 ⇒ **默认关**，
-                    // `WE_CROP=1` 才启用（继续用它的 A/B 数据反推真正语义）。
-                    let crop_off_on = std::env::var("WE_CROP").ok().as_deref() != Some("0"); // 默认开（已定论）
+                    // **绘制偏移**。它是旧坐标路径的补偿；桌面版原始 scene-graph（TRS，默认）
+                    // 已经把对象按 origin/size/scale 摆到位，再叠这条会把静态裁剪对象推走。
+                    // 实测 2887537617：TRS + crop 开时 `B灯台` 下沉 402px（台灯/电话消失），
+                    // 左扶手/肘垫也被错位的前景和沙发挡住；TRS + crop 关与 Windows 帧/旧路径
+                    // 逐区一致。`WE_CHAIN_MODE=old` 仍需要它；`WE_CROP=1/0` 可强制 A/B。
+                    let trs_chain_now = std::env::var("WE_CHAIN_MODE")
+                        .map(|v| {
+                            let v = v.trim();
+                            v.is_empty() || v.eq_ignore_ascii_case("trs")
+                        })
+                        .unwrap_or(true);
+                    let crop_env = std::env::var("WE_CROP").ok();
+                    let crop_off_on = crop_offset_draw_on(crop_env.as_deref(), trs_chain_now);
                     crop_offset = model_json
                         .as_ref()
                         .and_then(|v| v.get("cropoffset").and_then(|c| c.as_str()))
@@ -7954,9 +8161,28 @@ void main() {
                 // 注意矩阵作用顺序（右到左）：先 `scale(size/2)` 把 ±1 四边形摊成贴图像素，
                 // 再 `world` 变换到场景，最后才用 `pre` 做**场景单位**的偏移 —— 把偏移放进
                 // `world` 里侧会被 `size/2` 二次放大（实测：整层爆成满屏、IP 的 MAD 7.55→15.85）。
-                let (pre, world) = if crop_offset == [0.0, 0.0]
-                    || (yfix_here && crop_on_yfix_off)
-                {
+                // **puppet 网格对象不吃 crop 绘制偏移**（`WE_CROP_MESH=0` 回旧行为做 A/B）。
+                // 依据（一手，见 `artifacts/mafei-couch-backrest-20261013/NUMBERS.txt`）：
+                // `B沙发` 是 `models/B沙发_puppet.mdl`（puppet、0 条特效、cropoffset
+                // `0 -111.5`）。官方 Windows 录屏里它的靠背顶在 1920×1080 下是 **y≈259**
+                // = 原始四边形/网格几何的落点；`WE_MESH_YFIX=0` / `WE_MESH_LAYER=0` /
+                // `WE_PUPPET=0` 三个隔离实验也都给 259。也就是说官方对这个对象**不加**
+                // `crop_offset.y·scale·2` 的绘制位移；crop 那套 ×2 是对**平面裁剪贴图**
+                // （B灯台/B石头2 等）定标的，puppet 的网格顶点已经按材质裁切摆好。
+                // 旧路径这里由 `yfix_here` 的互斥门挡住 crop，所以看不出问题；切到
+                // TRS scene-graph（yfix 默认关）后，这条 crop 把沙发整体往下推 229 px
+                // —— 靠背/侧翼又沉到人物腰后（top 503 vs 官方 259），左手悬在空处
+                // （用户 2026-12-14 报「左手扶的都是空气」）。
+                let crop_mesh_on =
+                    std::env::var("WE_CROP_MESH").ok().as_deref() != Some("0");
+                let apply_crop = crop_draw_offset_applies(
+                    puppet_mesh_h.is_some(),
+                    crop_offset,
+                    yfix_here,
+                    crop_on_yfix_off,
+                    crop_mesh_on,
+                );
+                let (pre, world) = if !apply_crop {
                     // **这条 crop 位移与图层空间的镜像补偿（`Δy`）是同一件事的
                     // 两种写法**（`WE_CROP_MODE=10` 的注释就是「无特效对象缺这个位移」）。
                     // 于是当上面那条 `Δy` 已经对本层生效（`yfix_here`）时，这里必须**不再叠加**，
@@ -12977,8 +13203,16 @@ void main() {
                 }
                 Some(img)
             }
-            Ok(we_scene::tex::Decoded::Container(_payload, data)) => {
-                let mut img = decode_tex_image(&data)?.to_rgba8();
+            Ok(we_scene::tex::Decoded::Container(payload, data)) => {
+                let Some(decoded) = decode_tex_image(&data) else {
+                    if std::env::var_os("WE_DEBUG_TEX").is_some() {
+                        eprintln!(
+                            "[贴图] {name}: 容器载荷 {payload:?} 无法静态解码（可能是视频贴图）"
+                        );
+                    }
+                    return None;
+                };
+                let mut img = decoded.to_rgba8();
                 // `WE_TEX_FLIP=1` 全部翻转；`WE_TEX_FLIP_EXCEPT=甲,乙` 让名字含甲/乙的跳过翻转
                 if std::env::var_os("WE_TEX_FLIP").is_some() {
                     let skip = std::env::var("WE_TEX_FLIP_EXCEPT").unwrap_or_default();
@@ -13332,16 +13566,28 @@ void main() {
     }
 
     /// `workshop/<id>/<rest>` 形式的**跨工坊件引用**：去那个工坊作品的包里取素材。
-    /// WE 的作者可以直接引用**另一个工坊作品**里的贴图（本机实例：`测试场景` 的
-    /// `workshop/测试场景/footagecrate-birds-...`）。以前我们只在本壁纸包里找 ⇒
-    /// 静默失败、那个对象整个消失。这里按 Steam 的标准工坊布局去那个作品里找：
-    /// 先找它包内的 `materials/<rest>.tex`，再试散文件。
+    ///
+    /// 注意：WE 的场景包**通常已经把引用到的素材复制进本包**（虚拟路径仍是
+    /// `materials/workshop/<id>/...`）。所以调用点必须先查本包，只有本包确实没有时才
+    /// 走到这里；否则会对着一个完全自包含的包误报“依赖缺失”。
+    ///
+    /// 候选目录见 [`cross_item_roots`]：同级目录、用户库根目录、Steam 工坊目录。
     fn cross_item_texture(&mut self, name: &str) -> Option<usize> {
         let (id, sub) = cross_item_parts(name)?;
-        let home = std::env::var("HOME").ok()?;
-        let dir = std::path::PathBuf::from(home)
-            .join(".local/share/Steam/steamapps/workshop/content/431960")
-            .join(id);
+        let roots = cross_item_roots(&self.scene_dir);
+        for root in &roots {
+            if let Some(t) = self.cross_item_texture_in(&root.join(id), sub) {
+                return Some(t);
+            }
+        }
+        eprintln!(
+            "[跨件] ✗ {name}：作品 {id} 不在任何库根/工坊目录里（本包内也没有可解码的版本）"
+        );
+        None
+    }
+
+    /// 在**一个**候选作品目录里找 `materials/<sub>.tex`（包内优先，其次散文件）。
+    fn cross_item_texture_in(&mut self, dir: &Path, sub: &str) -> Option<usize> {
         // 与包内贴图走**同一条** V 规则（`fx_slot_flip`）：跨件素材也是“打包贴图”，
         // 不能因为走了另一条解析路径就漏掉方向处理。
         let maybe_flip = |rgba: &mut image::RgbaImage| {
@@ -13394,7 +13640,6 @@ void main() {
                 }
             }
         }
-        eprintln!("[跨件] ✗ {name}：工坊作品 {id} 里找不到（可能未订阅该依赖）");
         None
     }
 
@@ -13405,12 +13650,9 @@ void main() {
         assets: &Path,
         name: &str,
     ) -> Option<usize> {
-        // 跨工坊件引用优先（本包里一定没有）
-        if name.starts_with("workshop/") {
-            if let Some(i) = self.cross_item_texture(name) {
-                return Some(i);
-            }
-        }
+        // **本包优先**：WE 通常把跨工坊素材复制进本包（虚拟路径仍是
+        // `materials/workshop/<id>/...`）。先查本包，避免对自包含的场景误报依赖缺失，
+        // 也保证走包内解码/采样规则。
         let entry = pkg
             .find(&format!("materials/{name}.tex"))
             .or_else(|| pkg.find_suffix(&format!("{name}.tex")));
@@ -13446,6 +13688,12 @@ void main() {
                         return Some(self.texs.len() - 1);
                     }
                 }
+            }
+        }
+        // 本包确实没有 ⇒ 才去被引用的工坊作品里找。
+        if name.starts_with("workshop/") {
+            if let Some(i) = self.cross_item_texture(name) {
+                return Some(i);
             }
         }
         if let Some(Src::Tex(i)) = self.load_resource(assets, name, false) {
@@ -18618,6 +18866,41 @@ mod tests {
         assert!(yfix_applies_for_layer(false, true), "无链但无 cropoffset 补偿 ⇒ 需要修正");
     }
 
+    /// `cropoffset` 绘制偏移的适用面：**puppet 网格不加**（用户 2026-12-14 报
+    /// 「礼服斯卡蒂左手扶的都是空气」—— `B沙发` 被 crop ×2 往下推 229 px，
+    /// 靠背退回人物腰后)。静态裁剪贴图（B灯台/B石头2/C桌子沙发）照旧。
+    #[test]
+    fn crop_draw_offset_is_skipped_for_puppet_meshes() {
+        let crop = [0.0, -111.5];
+        assert!(
+            crop_draw_offset_applies(false, crop, false, true, true),
+            "平面裁剪贴图 ⇒ 仍要 crop 位移"
+        );
+        assert!(
+            !crop_draw_offset_applies(true, crop, false, true, true),
+            "puppet 网格 ⇒ 几何已按材质裁切摆好，不能再加 crop"
+        );
+        assert!(
+            crop_draw_offset_applies(true, crop, false, true, false),
+            "WE_CROP_MESH=0 ⇒ 回旧行为做 A/B"
+        );
+        assert!(!crop_draw_offset_applies(false, [0.0, 0.0], false, true, true));
+        assert!(
+            !crop_draw_offset_applies(false, crop, true, true, true),
+            "yfix 已补过同一件事 ⇒ 不再叠加 crop"
+        );
+    }
+
+    /// TRS 原始 scene-graph 默认不叠 `cropoffset` 绘制位移（旧补偿会把裁剪对象推走：
+    /// `2887537617` 的 `B灯台` 沉 402px、左扶手/肘垫被挡）；旧链仍需要；`WE_CROP` 可强制。
+    #[test]
+    fn crop_draw_is_off_by_default_in_trs_scene_graph() {
+        assert!(!crop_offset_draw_on(None, true), "TRS 默认不叠 crop 补偿");
+        assert!(crop_offset_draw_on(None, false), "old chain 仍需要 crop 补偿");
+        assert!(crop_offset_draw_on(Some("1"), true), "WE_CROP=1 强制开");
+        assert!(!crop_offset_draw_on(Some("0"), false), "WE_CROP=0 强制关");
+    }
+
     /// `WE_FX_CARDSPACE`：**换几何 + 换 MVP 之后，没有顶点位移的趟逐位等价**。
     /// 这是整套改法的核心不变量（否则"对齐空间"就会顺手把底图/普通特效的画质改掉）：
     /// 卡片顶点 `v_card = D·v_unit`，配 `M(A') = M(A)·D⁻¹` ⇒ `M(A')·v_card = M(A)·v_unit`。
@@ -20210,6 +20493,70 @@ mod setprop_fast_tests {
         assert!(cross_item_parts("workshop/abc/x").is_none());
         assert!(cross_item_parts("workshop/123/").is_none());
         assert!(cross_item_parts("other/123/x").is_none());
+    }
+
+    /// 跨工坊引用的候选库根：同级目录优先，环境变量覆盖状态文件，`~` 展开。
+    #[test]
+    fn cross_item_roots_order_and_expansion() {
+        let roots = cross_item_roots_impl(
+            Path::new("/libs/A"),
+            Some(Path::new("/home/u")),
+            Some(Path::new("/home/u/Pictures")),
+            Some("/custom1:~/libs2\n/custom3"),
+            Some("/ignored-state"),
+            Some("~/ws"),
+        );
+        assert_eq!(roots[0], PathBuf::from("/libs"), "同级目录必须是第一候选");
+        assert!(roots.contains(&PathBuf::from("/custom1")));
+        assert!(roots.contains(&PathBuf::from("/home/u/libs2")), "~ 必须展开");
+        assert!(roots.contains(&PathBuf::from("/custom3")));
+        assert!(
+            !roots.contains(&PathBuf::from("/ignored-state")),
+            "环境变量非空时应该整体覆盖状态文件"
+        );
+        assert!(roots.contains(&PathBuf::from("/home/u/Pictures/Wallpapers")));
+        assert!(roots.contains(&PathBuf::from("/home/u/Templates")));
+        assert!(roots.contains(&PathBuf::from("/home/u/ws")));
+        assert!(roots.contains(&PathBuf::from(
+            "/home/u/.local/share/Steam/steamapps/workshop/content/431960"
+        )));
+    }
+
+    /// 环境变量为空时退回状态文件（界面写、内核读的同一份格式）。
+    #[test]
+    fn cross_item_roots_use_state_file_when_env_is_empty() {
+        let roots = cross_item_roots_impl(
+            Path::new("/libs/A"),
+            Some(Path::new("/home/u")),
+            Some(Path::new("/home/u/Pictures")),
+            Some(""),
+            Some("# comment\n/s1\n\n/s2\n"),
+            None,
+        );
+        assert!(roots.contains(&PathBuf::from("/s1")));
+        assert!(roots.contains(&PathBuf::from("/s2")));
+        assert!(!roots.iter().any(|p| p.to_string_lossy().contains("comment")));
+    }
+
+    #[test]
+    fn pictures_dir_prefers_env_and_user_dirs() {
+        let home = Path::new("/home/u");
+        assert_eq!(
+            pictures_dir_in(home, Some(std::ffi::OsStr::new("/pics")), None),
+            PathBuf::from("/pics")
+        );
+        assert_eq!(
+            pictures_dir_in(
+                home,
+                None,
+                Some("XDG_PICTURES_DIR=\"$HOME/图片\"\n")
+            ),
+            PathBuf::from("/home/u/图片")
+        );
+        assert_eq!(
+            pictures_dir_in(home, None, Some("XDG_PICTURES_DIR=\"relative\"")),
+            PathBuf::from("/home/u/Pictures")
+        );
     }
 
     fn style<'a>(halign: &'a str, color: [f32; 3]) -> crate::text::TextStyle<'a> {

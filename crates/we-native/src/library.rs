@@ -4,16 +4,16 @@
 //!
 //! 内核从控制面拿到的只有一个 `apply` 的 `path`。界面那边知道壁纸在哪，但它可能给
 //! **id**（工坊那条老习惯：`…/workshop/content/431960/<id>`）而不是绝对路径 ——
-//! 壁纸搬到别处（比如 `~/Templates`）之后，旧的那条路径就不存在了。所以内核自己也
+//! 壁纸搬到别处（比如 `~/Pictures/Wallpapers`）之后，旧的那条路径就不存在了。所以内核自己也
 //! 有一套同样的根目录表：路径不存在时按 id 去各根目录里找。
 //!
 //! 规则与界面侧 `wallpaper-hub/src/wp/library.rs` **完全一致**（内核不依赖 cosmic-config，
 //! 但它读同一个环境变量和同一个状态文件 ⇒ 两边看到的根目录永远一样）：
 //!
 //! 1. 环境变量 `WPHUB_LIBRARY_DIRS`（冒号分隔，支持 `~`）
-//! 2. 状态文件 `~/.local/share/wallpaper-hub/library_dirs`（**界面写、内核读**，
+//! 2. 状态文件 `$XDG_DATA_HOME/wallpaper-hub/library_dirs`（**界面写、内核读**，
 //! 每次 apply 现读 ⇒ 界面里换目录之后内核不用重启）
-//! 3. 都没有 ⇒ 默认 `~/Templates`
+//! 3. 都没有 ⇒ 默认 `~/Pictures/Wallpapers`；旧 `~/Templates` 存在时作为次级根
 //!
 //! 另外 Steam 工坊目录（`…/steamapps/workshop/content/431960`）也总会加入候选
 //! —— **存在就有、不存在就没有**，绝不报错、也绝不提示装 Steam。
@@ -22,15 +22,11 @@ use std::path::{Path, PathBuf};
 
 /// 自定义根目录的环境变量（冒号分隔）。
 pub const ENV_DIRS: &str = "WPHUB_LIBRARY_DIRS";
-/// 默认根目录名（`$HOME/Templates`）。
-pub const DEFAULT_DIR_NAME: &str = "Templates";
 /// Wallpaper Engine 的 Steam appid —— 只用于拼工坊目录路径。
 pub const WE_APPID: u32 = 431960;
 
 fn home() -> PathBuf {
-    std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
+    crate::paths::home()
 }
 
 /// `~/x` → `$HOME/x`。其余原样返回。
@@ -45,9 +41,27 @@ pub fn expand(raw: &str) -> PathBuf {
     }
 }
 
-/// 默认的用户根目录：`~/Templates`。
+/// 默认的用户根目录：`~/Pictures/Wallpapers`；旧版 `~/Templates` 存在时作为次级根。
 pub fn default_roots() -> Vec<PathBuf> {
-    vec![home().join(DEFAULT_DIR_NAME)]
+    let mut v = vec![crate::paths::default_wallpaper_root()];
+    let legacy = crate::paths::legacy_wallpaper_root();
+    if legacy.is_dir() && !v.contains(&legacy) {
+        v.push(legacy);
+    }
+    v
+}
+
+/// 升级迁移：旧状态文件第一项是 `~/Templates` 时，把新默认插到前面。
+fn promote_legacy_state(state: Vec<PathBuf>) -> Vec<PathBuf> {
+    let primary = crate::paths::default_wallpaper_root();
+    let legacy = crate::paths::legacy_wallpaper_root();
+    if state.first() == Some(&legacy) && !state.contains(&primary) {
+        let mut v = Vec::with_capacity(state.len() + 1);
+        v.push(primary);
+        v.extend(state);
+        return dedupe(v);
+    }
+    state
 }
 
 fn dedupe(v: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -120,7 +134,7 @@ pub fn parse_list(s: &str) -> Vec<PathBuf> {
 
 /// 状态文件：界面写、内核读。
 pub fn state_file() -> PathBuf {
-    home().join(".local/share/wallpaper-hub/library_dirs")
+    crate::paths::data_dir().join("library_dirs")
 }
 
 pub fn read_state_from(path: &Path) -> Vec<PathBuf> {
@@ -132,6 +146,19 @@ pub fn read_state_from(path: &Path) -> Vec<PathBuf> {
 
 pub fn read_state() -> Vec<PathBuf> {
     read_state_from(&state_file())
+}
+
+/// 状态文件里的根目录 → 实际使用的用户根（规则与界面侧一致）。
+fn state_roots(state: Vec<PathBuf>) -> Vec<PathBuf> {
+    if state.is_empty() {
+        return default_roots();
+    }
+    if !state.iter().any(|p| p.is_dir()) {
+        let mut v = default_roots();
+        v.extend(state);
+        return dedupe(v);
+    }
+    promote_legacy_state(state)
 }
 
 /// 用户自定义根目录（不含可选 Steam 源）。
@@ -150,7 +177,7 @@ pub fn user_roots() -> Vec<PathBuf> {
     }
     let state = read_state();
     if !state.is_empty() {
-        return state;
+        return state_roots(state);
     }
     default_roots()
 }
@@ -180,7 +207,7 @@ pub fn resolve_id(id: &str) -> Option<PathBuf> {
 ///
 /// * 路径本身存在 ⇒ 原样返回（**不动**用户/界面给的绝对路径）；
 /// * 否则把它当**壁纸 id**（`<root>/<id>`）在各根目录里找 —— 壁纸从 Steam 工坊目录
-/// 搬到了 `~/Templates`、界面还发着旧路径时，这条兜底就能救回来；
+/// 搬到了别的库根目录、界面还发着旧路径时，这条兜底就能救回来；
 /// * 都没有 ⇒ `None`（调用方照旧报"路径不存在"）。
 pub fn resolve_source(raw: &str) -> Option<PathBuf> {
     let s = raw.trim();
@@ -210,10 +237,37 @@ mod tests {
     }
 
     #[test]
-    fn default_root_is_templates() {
+    fn default_root_is_pictures_wallpapers_with_legacy_secondary() {
         let d = default_roots();
-        assert_eq!(d.len(), 1);
-        assert!(d[0].ends_with(DEFAULT_DIR_NAME));
+        assert_eq!(d[0], crate::paths::default_wallpaper_root());
+        assert!(
+            d[0].ends_with(crate::paths::WALLPAPERS_DIR_NAME),
+            "{}",
+            d[0].display()
+        );
+        let legacy = crate::paths::legacy_wallpaper_root();
+        if legacy.is_dir() {
+            assert!(d.contains(&legacy), "旧 ~/Templates 存在时应作为次级根");
+        }
+    }
+
+    #[test]
+    fn legacy_state_promotes_new_primary_in_front() {
+        let legacy = crate::paths::legacy_wallpaper_root();
+        let primary = crate::paths::default_wallpaper_root();
+        let promoted = promote_legacy_state(vec![legacy.clone(), PathBuf::from("/opt/walls")]);
+        assert_eq!(promoted[0], primary);
+        assert!(promoted.contains(&legacy));
+        let custom = vec![PathBuf::from("/data/walls")];
+        assert_eq!(promote_legacy_state(custom.clone()), custom);
+    }
+
+    #[test]
+    fn stale_state_falls_back_to_defaults_but_keeps_old_entry() {
+        let stale = PathBuf::from("/definitely/not/a/real/wallpaper/root");
+        let roots = state_roots(vec![stale.clone()]);
+        assert_eq!(roots[0], crate::paths::default_wallpaper_root());
+        assert!(roots.contains(&stale), "旧根要保留，磁盘回来时还能扫到");
     }
 
     #[test]
@@ -235,7 +289,7 @@ mod tests {
         assert_eq!(
             resolve_id_in(&roots, "3704273480"),
             Some(b.join("3704273480")),
-            "壁纸搬到第二个根目录（~/Templates）后也要找得到"
+            "壁纸搬到第二个根目录后也要找得到"
         );
         assert_eq!(resolve_id_in(&roots, "nope"), None);
         assert_eq!(resolve_id_in(&roots, "../x"), None);

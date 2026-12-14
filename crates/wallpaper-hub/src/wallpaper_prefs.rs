@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: MIT
 //!
 //! **逐壁纸配置**：每个壁纸目录里一个统一文件 `.wallpaper-hub.json`。
 //!

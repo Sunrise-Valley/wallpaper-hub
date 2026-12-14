@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: MIT
 //
 //! Wallpaper Engine 创意工坊的后端：搜索 + 元数据 + 缩略图。
 //!

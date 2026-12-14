@@ -8,6 +8,7 @@
 //! `proto` 是数据模型（由 `proto/control.proto` 生成），只当"条目/类型"这些纯结构用；
 //! 协议调用已全部移除，统一 `allow(dead_code)`。
 
+pub mod deps;
 pub mod library;
 pub mod local;
 pub mod native;

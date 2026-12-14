@@ -1,0 +1,224 @@
+# Backlog / 待办
+
+本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
+
+## 已完成（包含在 v1.1.4）
+
+- 壁纸默认库改为 `~/Pictures/Wallpapers`；旧 `~/Templates` 作为次级根；设置页显示实际
+  路径并带「打开壁纸目录」。
+- 应用数据统一走 `XDG_DATA_HOME`，旧数据自动复制；内核与界面规则一致。
+- 应用 ID 改为 `io.github.sunrise_valley.WallpaperHub`，旧 cosmic 配置自动迁移。
+- AppStream 元数据修正并安装到 `/usr/share/metainfo/`；四个文件的 GPL SPDX 头按项目
+  MIT 许可统一为 MIT。
+- 跨工坊依赖改为用户确认：下载页树形待办 + 属性页下载入口，不自动下载。
+- `we-ctl` 入包；分类/`Section`/man page/Plasma 自启动目标一并补齐。
+- 渲染器跨件贴图改为**本包优先**，并扩展到同级目录、`WPHUB_LIBRARY_DIRS`、库根状态文件、
+  `~/Templates` 和 Steam 工坊目录。
+- `.tex` 内嵌 MP4 载荷现在会明确诊断（不是“缺依赖”）。
+- `wp::deps` 流式依赖扫描 + `we-scene::Pkg::parse_stream`（只读包头/文本条目）。
+- 修复 TRS scene-graph 下 `cropoffset` 补偿把对象推走：TRS 默认不再叠
+  `crop_y×scale×2`（`crop_offset_draw_on()` + 单测；`WE_CROP=1` 强制开；
+  puppet 网格 `crop_draw_offset_applies()` 仍兜底）。实测 `B灯台` 下沉 402 px
+  （台灯/电话消失）、`B沙发` 下沉 229 px（靠背/左扶手/肘垫沉到身后，左手和
+  举杯右手肘悬空）；修后与官方 Windows 帧/旧兼容路径逐区一致。依据 =
+  `mafei-couch-backrest-20261013` 与用户 2026-12-14 的实机反馈。
+- 修复 `3704273480` 发丝/纱衣/泳裤带的“撕裂”重影：骨骼网格层的 `waterwaves`
+  默认改为 **amp0**（位移归零），头发/纱衣只跟骨骼动画；平铺图像层仍走参考
+  `live`。依据 = 用户截图（红圈）+ 实况帧逐帧统计：水波位移把头发区时域标准差
+  从 1.43 抬到 4.26（shape）/8.14（live），泳裤带区从 0.72 抬到 1.49。
+  `WE_WAVE_NPHASE=shape|live` 可回旧口径 A/B。
+
+## 已确认的决定
+
+1. **壁纸库默认目录**：`${XDG_PICTURES_DIR:-$HOME/Pictures}/Wallpapers`
+   （本机为 `~/Pictures/Wallpapers`）。`~/Templates` 不再作为默认；若已存在，保留为
+   **旧库次级只读根**，已有壁纸不搬家；新下载进新主目录。
+   `WPHUB_LIBRARY_DIRS` 和配置里的 `library_dirs` 仍然优先。
+2. **应用 ID**：`io.github.wallpaperhub.WallpaperHub` →
+   `io.github.sunrise_valley.WallpaperHub`。桌面文件、图标、AppStream、托盘、窗口
+   `app_id`、cosmic 配置目录一起改；旧配置做一次迁移。
+3. **跨工坊依赖**：默认**不自动下载**。下载 A 后，在「下载 → 最近任务」的 A 下方显示
+   缩进的 `└─ 工坊依赖 B` 和「下载 / 暂不」；A 的属性页始终显示未下载依赖的下载入口。
+   保留扫描器与渲染器的跨件修复；删除自动下载队列、闸门和自动上限。
+4. **安装路径**：`/usr/bin`、`/usr/lib/systemd/user`、`/usr/share/{applications,icons,doc}`
+   本身符合 Debian/FHS；优先修下面 P1 里的元数据、XDG 数据和许可问题。
+
+- **发布 v1.1.4（2026-12-14）**：三套 deb 构建并复核通过（Debian 13 / `libav*61`、
+  Kubuntu 24.04 / `libav*60`、Debian forky-cosmic / `libav*63`；均为 `1.1.4`、新
+  app_id 文件名、`Section: graphics`、`Depends` 含 `python3`、AppStream 与 desktop
+  校验通过，包内 CHANGELOG/元数据日期为 2026-12-14）；校验和见
+  `dist/SHA256SUMS-1.1.4`，发布说明见 `dist/release-notes-1.1.4.md`；官网
+  `site/` 版本与下载链接已更新到 1.1.4。
+
+## 验证记录（2026-12-13，发布 2026-12-14）
+
+- `we-scene` 45、`we-scene-render` 335、`we-native` 108、`wallpaper-hub` 237
+  测试通过（hub 4 个忽略：2 个真网络 + 2 个本机手工审计）。
+- `appstreamcli validate --no-net`、`desktop-file-validate`、
+  `systemd-analyze verify`、man page `groff` 渲染均通过。
+- 打包：`/usr/bin/{wallpaper-hub,we-native,we-ctl}`、`/usr/share/metainfo/`、
+  `/usr/share/man/man1/`、新桌面/图标文件名、`Section: graphics`、
+  `Depends` 含 `python3` 均已在生成的 deb 中核对。
+- 隔离环境启动 1.1.4：UI/托盘启动成功；旧 data 文件、旧 cosmic 配置均迁移到新路径，
+  旧配置里的 `default_fps=30` 被新 ID 读到。
+- **真机安装 1.1.4 完成**：`dpkg` 1.1.4；新 app_id 的窗口/托盘出现；旧桌面文件和旧
+  图标被替换；新 cosmic 配置目录生成且旧配置已复制；`~/Pictures/Wallpapers` 自动创建；
+  `we-ctl status` 正常，壁纸 `2269193950` 恢复播放（30 fps / 2560×1440）。
+- 安装后发现 `WE_ASSETS_DIR` 对 systemd 服务不可见：unit 已改为读取可选的
+  `~/.config/wallpaper-hub/kernel.env`，本机写入该文件后场景正常加载。
+- 本机生效库根：`/home/dev/Pictures/Wallpapers` + `/home/dev/Templates`。
+- 真库依赖审计：26 条 scene，包内缺失依赖 0。
+- 样本场景离线渲染通过，跨件误报 0。
+- **未完成**：KDE/其他桌面重登自启动验证（P2 第 9 项）；MP4 视频贴图（P2 第 10 项）；
+  依赖下载/暂不/重试真机验收（P2 第 6 项）；重场景帧率（P2 第 11 项）。
+- 发布状态：tag `v1.1.4`、三套包与站点更新已包含在本次发布；GitHub Release 资产需
+  在 GitHub 上创建并上传（本地 `gh` 未登录）。
+
+## 复核记录（2026-12-14，麻匪两图）
+
+- `2887537617`（礼服斯卡蒂）：**根因是 TRS scene-graph 下仍叠旧 `cropoffset`
+  绘制补偿**（`crop_y×scale×2`）。桌面版原始 scene-graph 已按 origin/size/scale
+  把对象摆好，再叠这条会：`B灯台` 下沉 402 px（台灯/电话看不到）、`B沙发` 下沉
+  229 px（靠背/左扶手/肘垫落到人物身后）⇒ 左手悬空、左扶手被错位前景和长发挡住、
+  举杯的右手肘悬空。用官方 Windows 帧（`artifacts/mafei-couch-backrest-20261013/`）
+  和 `WE_CHAIN_MODE=old` 对照确认：TRS 关掉 crop 后与两者逐区一致（`B沙发` 顶
+  274、`B灯台` 451；diff mean 1.49 / 0.60%）。已修：TRS 默认不叠 crop
+  （`crop_offset_draw_on()` + 单测；`WE_CROP=1` 强制开；puppet 网格另由
+  `crop_draw_offset_applies()` 兜底）。之前误判为“沙发/长发 z 序”，已撤掉。
+- `3704273480`（夏日影）：`身体---拆分` 的 4 条加法骨骼层（789/842/869/744，
+  均 loop、rate 1.0）按真实时间推进。把 t=0/0.45/0.90/1.26 与 preview GIF 海滩段
+  （f0/5/10/14）逐格对比，姿势、马尾摆幅与相位一致；髋部/泳裤带/腿环基本静止，
+  与 preview 相同。内核实机帧（`scene_t=788.437`）与离线同 t 渲染逐像素对齐
+  （除粒子随机项）⇒ 动画数据与内核通路无差异。
+- `3704273480` 的**“画面撕裂”**（用户 2026-12-14 红圈：发丝/纱衣边/泳裤带）：
+  不是骨骼动画，是角色层 7 条 `waterwaves` 的位移重影——`shape` 档钉住轮廓但
+  颜色仍从偏 1–2 px 的 uv 采 ⇒ 细线旁边出现平行浅色“撕开”线。用用户截图相位
+  （`scene_t≈101.4`）逐帧复现：`amp0` 后细线恢复单线；头发区时域标准差
+  4.26→1.43、泳裤带 1.49→0.72。已把骨骼网格层的默认改为 `amp0`。
+- 实机帧率问题见 P2 第 11 项（约 19.6 fps，摆动会顿）。
+
+## P1 — 发布 / 上架软件中心前
+
+### 1. 壁纸默认目录迁移到 `~/Pictures/Wallpapers`
+
+> 已包含在 v1.1.4（2026-12-13，已验收）。
+
+- [x] `crates/wallpaper-hub/src/wp/library.rs`：默认根改为
+      `${XDG_PICTURES_DIR:-$HOME/Pictures}/Wallpapers`（`XDG_PICTURES_DIR` 从
+      `~/.config/user-dirs.dirs` 读取，缺省 `~/Pictures`）。
+- [x] `crates/we-native/src/library.rs`：同一份规则（内核不能依赖界面配置）。
+- [x] `crates/we-scene-render/src/lib.rs` 的 `cross_item_roots`：加入新默认根，保留
+      `~/Templates` 作为 legacy 候选。
+- [x] `~/Templates` 存在时作为**次级根**继续扫描；下载/导入仍只进新主目录。
+      不自动移动用户数据。
+- [x] 设置页显示实际壁纸目录，并加「打开壁纸目录」按钮；README/PACKAGING/测试同步。
+- [x] 验收：已有 `~/Templates` 里的 26 条壁纸升级后仍可见可播；全新用户自动创建
+      `~/Pictures/Wallpapers`；自定义 `library_dirs` / `WPHUB_LIBRARY_DIRS` 不受影响。
+
+### 2. 统一 `XDG_DATA_HOME`
+
+> 已包含在 v1.1.4（2026-12-13，已验收）。
+
+- [x] 界面与内核统一走一个 `data_dir()`：`$XDG_DATA_HOME/wallpaper-hub`，
+      未设置时 `$HOME/.local/share/wallpaper-hub`。
+- [x] 覆盖：`prop_overrides.json`、`scene_fps.json`、`presets.json`、`library_dirs`、
+      `steam_token.json`、内核 `app_state`。现状是 token 已走 XDG，其余硬编码
+      `$HOME/.local/share`。
+- [x] 旧路径迁移：新目录不存在且旧目录存在时，复制/移动状态文件；不移动壁纸。
+- [x] 验收：`XDG_DATA_HOME=/tmp/x` 启动后，所有状态/token 都在
+      `/tmp/x/wallpaper-hub`，`~/.local/share/wallpaper-hub` 不再新增文件。
+
+### 3. 应用 ID 重命名与配置迁移
+
+> 已包含在 v1.1.4（2026-12-13，已真机验收）。
+
+- [x] 新 ID：`io.github.sunrise_valley.WallpaperHub`。
+- [x] 更新：`resources/app.desktop`、`resources/app.metainfo.xml`、hicolor 图标文件名、
+      `tray.rs`、`win_activate.rs::APP_ID`、`app.rs` 的 `APP_ID` 与测试、`build-deb.sh`。
+- [x] 启动时若新 cosmic 配置目录不存在、旧
+      `~/.config/cosmic/io.github.wallpaperhub.WallpaperHub` 存在，则复制一份。
+- [x] 验收：新配置目录生效；旧配置项（库目录/筛选/色彩等）没有丢；托盘和窗口
+      `app_id` 与新桌面文件一致。
+
+### 4. 安装 AppStream 元数据并修正内容
+
+> 已包含在 v1.1.4（2026-12-13，已验收）。
+
+- [x] `resources/app.metainfo.xml` 安装到 `/usr/share/metainfo/`。
+- [x] 修正过期内容：`project_license`（原为 GPL-3.0-only）、`github.com/local/...` URL、
+      remote 占位图标、分类（`Graphics` + `Utility`）、截图/版本说明。
+- [x] 用 `appstreamcli validate` 验证；打包脚本在工具存在时做非致命校验。
+- [x] 验收：验证通过；Discover/GNOME Software 能显示名称、描述、图标和许可证。
+
+### 5. 统一许可元数据
+
+> 已包含在 v1.1.4（2026-12-13，已验收）。按项目既有 MIT 许可把四个文件的 SPDX 头改为 MIT；
+> `LICENSE`、Cargo、`packaging/copyright`、AppStream 一致。若后续确认这些文件
+> 仍有 GPL 来源，需要整体回退并调整项目许可。
+
+- [x] 四个源文件头改为 MIT：`app.rs`、`config.rs`、`wp/workshop.rs`、
+      `wallpaper_prefs.rs`（初始导入时就是 MIT，后续提交误改成了 GPL）。
+- [x] AppStream `project_license` 改为 MIT。
+- [x] 验收：`LICENSE`、`Cargo.toml`、源码 SPDX、`packaging/copyright`、AppStream 五处
+      完全一致。
+
+## P2 — 交互与打包 polish
+
+### 6. 跨工坊依赖改成用户确认
+
+> 已包含在 v1.1.4（2026-12-13）：自动下载队列已删除，保留下载页树形待办和属性页入口。
+> 仍需要真机验证下载/暂不/重试/重新应用（见下方未勾验收项）。
+
+- [x] 保留：`wp::deps` 流式扫描、`we-scene::Pkg::parse_stream`、渲染器「本包优先 +
+      多库根查找」修复。
+- [x] 删除：自动依赖队列、依赖层级/大小上限、全局占用表和依赖闸门。
+- [x] 新增 App 状态：待办依赖（父 id、依赖 id、标题）和选中壁纸的缺失依赖缓存。
+- [x]「下载」页：A 的最近任务行下方缩进显示 `└─ 工坊依赖 B` + 「下载」「暂不」；
+      「暂不」只收树形行，属性页仍然显示。
+- [x] 属性页：选中 scene 壁纸时扫描本包（流式，毫秒级），只显示**库根里也没有**的依赖；
+      每项提供下载按钮。
+- [x] 依赖下载走独立模式：允许没有可播放内容的素材包，但保留全部安全校验。
+- [x] B 完成后：清除所有指向 B 的待办、刷新列表；若 A 正在播放，重新 apply A。
+- [ ] 验收：自包含壁纸不出现提示；缺 B 时树形行和属性页入口都出现；不点下载不会产生
+      任何网络请求；下载失败可重试；B 完成后 A 重新加载并可用。
+
+### 7. `we-ctl` 与安装内容一致
+
+> 已包含在 v1.1.4（2026-12-13，已验收）。
+
+- [x] 安装 `/usr/bin/we-ctl`（Python 3 标准库，20 KB）。
+- [x] README 同时说明源码树路径 `scripts/we-ctl`。
+- [x] 验收：装包后 `we-ctl status` 能连上内核。
+
+### 8. 桌面条目与文档 polish
+
+> 已包含在 v1.1.4（2026-12-13，已验收；`lintian` 未安装）。
+
+- [x] `.desktop` 分类调整为 `Graphics;COSMIC;`。
+- [x] Debian `Section:` 改为 `graphics`。
+- [x] 新增 `wallpaper-hub(1)`、`we-native(1)`、`we-ctl(1)`。
+- [x] 验收：`desktop-file-validate`、`lintian`（若可用）无相关警告。
+
+### 9. 自启动目标验证
+
+- [x] `wallpaper-hub.service` 增加 `WantedBy=plasma-workspace.target`，
+      与 `graphical-session.target` 并存。
+- [ ] 在真实 KDE/其他 Wayland 会话验证登录后是否真的被拉起；若没有，改用
+      XDG autostart。
+- [ ] 验收：重登后界面和内核自动起来（或文档明确说明需要手动 enable/start）。
+
+### 10. `.tex` 内嵌 MP4 视频贴图
+
+- [ ] 当前静态贴图路径只能识别 `Payload::Mp4` 并打日志，相关图层缺失。
+      需要单独的逐帧视频贴图解码/上传路径（与整张视频壁纸的解码不同）。
+- [ ] 验收：带 footagecrate 鸟类的场景（如工坊 `3704273480`）图层可见且随时间播放。
+
+### 11. 重场景实机帧率低于目标（2026-12-14 发现）
+
+- [ ] `3704273480`（麻匪 夏日影）在 2560×1440 实机 `we-ctl status` 显示
+      `fps=30 / eff_fps=24 / pace_drop=1`，实测约 **19.6 fps**；场景时间仍按真实
+      时间推进，所以头发/纱衣的摆动会一顿一顿（不是动画数据错误）。
+- [ ] 用 `WE_PROFILE_PASSES=1 WE_PROFILE_OUT=...` 在 2560×1440 下做逐趟剖析，
+      优先看 60 趟特效链里的大尺寸 RT / 全屏趟；评估按场景限制链 RT 分辨率
+      或提供“高画质 / 流畅”预设。
+- [ ] 验收：该场景 2560×1440 稳定 ≥24fps（目标 30），摆动无可见节拍抖动。

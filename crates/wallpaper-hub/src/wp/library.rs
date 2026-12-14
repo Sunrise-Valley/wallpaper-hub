@@ -10,7 +10,8 @@
 //! 1. **用户自定义根目录**（正式概念，主来源）：每个根目录下的子目录各算一条壁纸
 //! —— `<root>/<工坊 id>/`，或 `<root>/<任意名字>/`（显示名取 `project.json` 的
 //! `title`）。根目录**本身**就直接是一个工程（根下就有 `project.json`）也支持。
-//! 默认根目录是 `~/Templates`。
+//! 默认根目录是 `${XDG_PICTURES_DIR:-$HOME/Pictures}/Wallpapers`；旧版默认的
+//! `~/Templates` 如果存在，会作为**次级只读根**继续扫描（不自动搬数据）。
 //! 2. **Steam 工坊目录**（**可选**）：`…/steamapps/workshop/content/431960`。
 //! 存在就一并扫，不存在就是空表 —— **不报错、也不提示用户去装 Steam**。
 //!
@@ -20,7 +21,7 @@
 //! * 界面配置的 `library_dirs` 列表（cosmic-config）
 //! * 状态文件 [`state_file`]（一行一个；**界面写、内核读** ⇒ 界面里改了目录之后，
 //! 常驻内核不用重启也能按 id 找到新位置）
-//! * 都没有 ⇒ [`default_roots`] = `~/Templates`
+//! * 都没有 ⇒ [`default_roots`] = `~/Pictures/Wallpapers` + 可选的 `~/Templates`
 //!
 //! ⚠ 内核侧（`we-native` 的 `library.rs`）有一份**规则完全相同**的实现：内核不能依赖
 //! cosmic-config，但它读同一个环境变量 + 同一个状态文件 ⇒ 两边永远看到同一组根目录。
@@ -29,15 +30,11 @@ use std::path::{Path, PathBuf};
 
 /// 自定义根目录的环境变量（冒号分隔）。
 pub const ENV_DIRS: &str = "WPHUB_LIBRARY_DIRS";
-/// 默认根目录名（`$HOME/Templates`）。
-pub const DEFAULT_DIR_NAME: &str = "Templates";
 /// Wallpaper Engine 的 Steam appid —— 只用于拼工坊目录路径。
 pub const WE_APPID: u32 = 431960;
 
 fn home() -> PathBuf {
-    std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
+    crate::paths::home()
 }
 
 /// `~/x` → `$HOME/x`。其余原样返回（相对路径按当前目录理解，不做额外猜测）。
@@ -52,9 +49,30 @@ pub fn expand(raw: &str) -> PathBuf {
     }
 }
 
-/// 默认的用户根目录：`~/Templates`（用户选定的壁纸存放处）。
+/// 默认的用户根目录：`~/Pictures/Wallpapers`；旧版 `~/Templates` 存在时作为次级根。
 pub fn default_roots() -> Vec<PathBuf> {
-    vec![home().join(DEFAULT_DIR_NAME)]
+    let mut v = vec![crate::paths::default_wallpaper_root()];
+    let legacy = crate::paths::legacy_wallpaper_root();
+    if legacy.is_dir() && !v.contains(&legacy) {
+        v.push(legacy);
+    }
+    v
+}
+
+/// 升级迁移：旧状态文件的第一项是 `~/Templates`（旧默认）时，把新默认插到前面。
+///
+/// 只在配置/环境变量都没有覆盖时走到这里。写回状态文件由界面刷新时完成；
+/// 内核下一次读状态就会看到新主目录 + 旧目录。
+fn promote_legacy_state(state: Vec<PathBuf>) -> Vec<PathBuf> {
+    let primary = crate::paths::default_wallpaper_root();
+    let legacy = crate::paths::legacy_wallpaper_root();
+    if state.first() == Some(&legacy) && !state.contains(&primary) {
+        let mut v = Vec::with_capacity(state.len() + 1);
+        v.push(primary);
+        v.extend(state);
+        return dedupe(v);
+    }
+    state
 }
 
 fn dedupe(v: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -129,7 +147,7 @@ pub fn parse_list(s: &str) -> Vec<PathBuf> {
 
 /// 状态文件：**界面写、内核读**，用来把有效根目录告诉常驻内核。
 pub fn state_file() -> PathBuf {
-    home().join(".local/share/wallpaper-hub/library_dirs")
+    crate::paths::data_dir().join("library_dirs")
 }
 
 pub fn read_state_from(path: &Path) -> Vec<PathBuf> {
@@ -163,6 +181,24 @@ pub fn write_state(dirs: &[PathBuf]) -> std::io::Result<()> {
     write_state_to(&state_file(), dirs)
 }
 
+/// 状态文件里的根目录 → 实际使用的用户根。
+///
+/// * 空表 ⇒ 默认根；
+/// * 所有根都不存在（旧的测试路径 / 移动硬盘未挂载）⇒ 默认根 + 原状态（保留原根，
+///   挂载后仍能扫到；否则界面会看起来"壁纸全没了"）；
+/// * 第一项是旧默认 `~/Templates` ⇒ 把新默认插到前面。
+fn state_roots(state: Vec<PathBuf>) -> Vec<PathBuf> {
+    if state.is_empty() {
+        return default_roots();
+    }
+    if !state.iter().any(|p| p.is_dir()) {
+        let mut v = default_roots();
+        v.extend(state);
+        return dedupe(v);
+    }
+    promote_legacy_state(state)
+}
+
 /// 用户自定义根目录（不含可选 Steam 源）。
 pub fn user_roots(configured: &[String]) -> Vec<PathBuf> {
     if let Ok(v) = std::env::var(ENV_DIRS) {
@@ -189,9 +225,36 @@ pub fn user_roots(configured: &[String]) -> Vec<PathBuf> {
     // 配置空着时才看状态文件：这样"手工改 library_dirs"也能生效（界面刷新时会再写回去）
     let state = read_state();
     if !state.is_empty() {
-        return state;
+        return state_roots(state);
     }
     default_roots()
+}
+
+/// 全新安装时创建默认壁纸库。只有没被环境变量/配置覆盖时才创建。
+pub fn ensure_default_root(configured: &[String]) -> Option<PathBuf> {
+    if std::env::var(ENV_DIRS)
+        .ok()
+        .is_some_and(|v| !parse_list(&v).is_empty())
+    {
+        return None;
+    }
+    if std::env::var("WE_WORKSHOP_DIR")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        return None;
+    }
+    if !configured.is_empty() {
+        return None;
+    }
+    let root = crate::paths::default_wallpaper_root();
+    match std::fs::create_dir_all(&root) {
+        Ok(()) => Some(root),
+        Err(e) => {
+            eprintln!("[library] 建不了默认壁纸库 {}：{e}", root.display());
+            None
+        }
+    }
 }
 
 /// 全部扫描根目录 = 用户目录（在前）+ 可选的 Steam 目录（在后）。
@@ -229,10 +292,40 @@ mod tests {
     }
 
     #[test]
-    fn default_root_is_templates() {
+    fn default_root_is_pictures_wallpapers_with_legacy_secondary() {
         let d = default_roots();
-        assert_eq!(d.len(), 1);
-        assert!(d[0].ends_with(DEFAULT_DIR_NAME), "{}", d[0].display());
+        assert_eq!(d[0], crate::paths::default_wallpaper_root());
+        assert!(
+            d[0].ends_with(crate::paths::WALLPAPERS_DIR_NAME),
+            "{}",
+            d[0].display()
+        );
+        let legacy = crate::paths::legacy_wallpaper_root();
+        if legacy.is_dir() {
+            assert!(d.contains(&legacy), "旧 ~/Templates 存在时应作为次级根");
+        }
+    }
+
+    #[test]
+    fn legacy_state_promotes_new_primary_in_front() {
+        let legacy = crate::paths::legacy_wallpaper_root();
+        let primary = crate::paths::default_wallpaper_root();
+        let promoted = promote_legacy_state(vec![legacy.clone(), PathBuf::from("/opt/walls")]);
+        assert_eq!(promoted[0], primary);
+        assert!(promoted.contains(&legacy));
+        assert!(promoted.contains(&PathBuf::from("/opt/walls")));
+
+        // 用户自定义根（第一项不是旧默认）必须原样保留，不能硬塞默认目录。
+        let custom = vec![PathBuf::from("/data/walls")];
+        assert_eq!(promote_legacy_state(custom.clone()), custom);
+    }
+
+    #[test]
+    fn stale_state_falls_back_to_defaults_but_keeps_old_entry() {
+        let stale = PathBuf::from("/definitely/not/a/real/wallpaper/root");
+        let roots = state_roots(vec![stale.clone()]);
+        assert_eq!(roots[0], crate::paths::default_wallpaper_root());
+        assert!(roots.contains(&stale), "旧根要保留，磁盘回来时还能扫到");
     }
 
     #[test]
@@ -296,5 +389,14 @@ mod tests {
         let r = roots(&cfg);
         assert_eq!(r[0], PathBuf::from("/opt/walls"), "用户目录优先");
         assert!(r.len() == 1 || r[1..].iter().all(|p| p.is_dir()));
+    }
+
+    /// 本机诊断（默认忽略）：打印当前生效的库根，人工确认升级迁移结果。
+    #[test]
+    #[ignore = "manual: prints effective library roots on this machine"]
+    fn manual_print_effective_roots() {
+        let roots = roots(&[]);
+        eprintln!("effective roots: {roots:#?}");
+        assert!(!roots.is_empty());
     }
 }

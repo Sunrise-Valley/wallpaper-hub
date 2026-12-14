@@ -39,7 +39,7 @@ struct HubTray {
 impl ksni::Tray for HubTray {
     fn id(&self) -> String {
         // 与 APP_ID 一致：同一个 app 只有一个托盘项，重启后位置也稳定
-        "io.github.wallpaperhub.WallpaperHub".into()
+        crate::paths::APP_ID.into()
     }
 
     fn title(&self) -> String {
@@ -48,7 +48,7 @@ impl ksni::Tray for HubTray {
 
     fn icon_name(&self) -> String {
         // 已安装到 hicolor 的应用图标（resources/icons/.../icon.svg）
-        "io.github.wallpaperhub.WallpaperHub".into()
+        crate::paths::APP_ID.into()
     }
 
     /// 左键点图标 = 显示主窗口（和菜单第一项同一条命令）。

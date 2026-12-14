@@ -5,7 +5,8 @@
 //! 为什么需要它：界面里那份列表不能依赖别人 —— 自研内核（we-native）本来就自己
 //! 读 `scene.pkg`、自己渲染，**列表也没必要再问别人**。
 //!
-//! 扫哪些目录由 [`crate::wp::library`] 决定：**用户自定义根目录**（默认 `~/Templates`）
+//! 扫哪些目录由 [`crate::wp::library`] 决定：**用户自定义根目录**（默认 `~/Pictures/Wallpapers`，
+//! 旧 `~/Templates` 作为次级目录）
 //! 为主，Steam 工坊目录（`…/workshop/content/431960`）只是**可选的**额外扫描源
 //! —— 没有 Steam 的机器上就是少一处来源，不是错误。
 //!
@@ -24,11 +25,12 @@ use crate::wp::library;
 use crate::wp::proto;
 use std::path::Path;
 
-/// 扫**全部根目录**：用户自定义目录（默认 `~/Templates`）+ 可选的 Steam 工坊目录。
+/// 扫**全部根目录**：用户自定义目录（默认 `~/Pictures/Wallpapers`，旧 `~/Templates`
+/// 次级）+ 可选的 Steam 工坊目录。
 /// `configured` = 界面配置里的 `library_dirs`（空表 ⇒ 用默认根目录）。
 ///
 /// 同一个 id 在多个根目录都出现时**先出现的胜出**（用户目录排在 Steam 前面），
-/// 这样"把工坊目录搬进 ~/Templates"这种迁移不会出现重复卡片。
+/// 这样"把工坊目录搬进默认库"这种迁移不会出现重复卡片。
 pub fn scan_with(configured: &[String]) -> Vec<proto::WallpaperEntry> {
     let roots = library::roots(configured);
     let mut out: Vec<proto::WallpaperEntry> = Vec::new();
@@ -46,7 +48,7 @@ pub fn scan_with(configured: &[String]) -> Vec<proto::WallpaperEntry> {
 
 /// 扫一个目录里的所有子目录。目录不存在 ⇒ 空表（**不报错**：全新机器是正常状态）。
 /// ❗另外：目录**本身**就是一个工程（根下直接有 `project.json`）时，把它当一条壁纸
-/// —— 用户完全可能直接把一条 scene 目录丢进 `~/Templates/<任意名>/`。
+/// —— 用户完全可能直接把一条 scene 目录丢进 `~/Pictures/Wallpapers/<任意名>/`。
 /// 按显示名排序，保证每次打开的次序稳定。
 pub fn scan_dir(dir: &Path) -> Vec<proto::WallpaperEntry> {
     if !dir.is_dir() {
@@ -241,7 +243,7 @@ mod tests {
 
     #[test]
     fn root_that_is_itself_a_project_yields_one_entry() {
-        // 用户把一整条 scene 目录直接放进 `~/Templates/我的壁纸/` 也要能扫到
+        // 用户把一整条 scene 目录直接放进 `~/Pictures/Wallpapers/我的壁纸/` 也要能扫到
         let root = tmpdir("selfproj");
         std::fs::write(
             root.join("project.json"),

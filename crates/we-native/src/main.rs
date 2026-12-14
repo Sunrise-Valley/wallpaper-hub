@@ -68,8 +68,9 @@ mod app_state;
 /// PipeWire/PulseAudio sink 枚举与选择（音频频谱"跟哪一路输出"）
 mod audio_sinks;
 /// **本地壁纸库根目录**：`apply` 给的路径不存在时，按壁纸 id 到各根目录
-/// （`~/Templates` 等用户目录 + 可选的 Steam 工坊目录）里找回来。
+/// （默认 `~/Pictures/Wallpapers`、旧 `~/Templates` 等 + 可选的 Steam 工坊目录）里找回来。
 mod library;
+mod paths;
 mod cosmic_toplevel;
 mod watchdog;
 mod dump;
@@ -1167,7 +1168,7 @@ fn save_last_applied(kind: &str, path: &str) {
 /// 读回状态；**路径不存在就当作没有**（壁纸目录被删/移动了就不该去恢复它）。
 ///
 /// ⚠ 但"搬了个位置"≠"删了"：路径不存在时先按壁纸 id 到本地库根目录里找一次
-/// （壁纸从 Steam 工坊目录搬进 `~/Templates` 就是这种情况），找到就把记录改成新路径
+/// （壁纸从 Steam 工坊目录搬进 `~/Pictures/Wallpapers` 或旧的 `~/Templates` 就是这种情况），找到就把记录改成新路径
 /// —— 否则每次开机都会"桌面空着"，而壁纸其实好端端在那儿。
 fn read_last_applied() -> Option<(String, String)> {
     let s = std::fs::read_to_string(last_applied_file()).ok()?;
@@ -1217,6 +1218,8 @@ fn main() {
     }
 
     display_guard::install_panic_hook();
+    // 旧数据目录（~/.local/share）→ XDG_DATA_HOME 的迁移必须在读状态之前。
+    paths::migrate_legacy_data();
     let args: Vec<String> = std::env::args().collect();
     let list_only = args.iter().any(|a| a == "--list-outputs");
     let image_arg = args
@@ -3106,7 +3109,7 @@ impl Wall {
     /// 换源（控制面 apply）：图片=读进来画一次；视频=换 video_path，由 draw 去起解码器
     fn apply_source(&mut self, kind: &str, path: &str) -> Result<(), String> {
         // 路径不存在 ⇒ 按壁纸 id 到本地库根目录里再找一次（壁纸从 Steam 工坊目录搬到
-        // `~/Templates` 之后，界面那边可能还发着旧路径）。找得到就用真实路径，
+        // `~/Pictures/Wallpapers` 或旧的 `~/Templates` 之后，界面那边可能还发着旧路径）。找得到就用真实路径，
         // 找不到照旧报错 —— 不猜。
         let resolved = match library::resolve_source(path) {
             Some(p) => p,
@@ -5822,16 +5825,21 @@ fn read_global_fps() -> u64 {
             let home = std::env::var("HOME").unwrap_or_else(|_| "/home/dev".into());
             std::path::PathBuf::from(home).join(".config")
         });
-    let p = base
-        .join("cosmic")
-        .join("io.github.wallpaperhub.WallpaperHub")
-        .join("v1")
-        .join("default_fps");
-    std::fs::read_to_string(p)
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(|v| v.clamp(FPS_MIN, FPS_MAX))
-        .unwrap_or(SCENE_FPS_DEFAULT)
+    // 应用 ID 改名前后的目录都认：内核可能比界面先启动，迁移还没发生。
+    for id in [paths::APP_ID, paths::LEGACY_APP_ID] {
+        let p = base
+            .join("cosmic")
+            .join(id)
+            .join("v1")
+            .join("default_fps");
+        if let Some(v) = std::fs::read_to_string(p)
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+        {
+            return v.clamp(FPS_MIN, FPS_MAX);
+        }
+    }
+    SCENE_FPS_DEFAULT
 }
 
 fn fps_for_wallpaper(dir: &str) -> (u64, &'static str) {

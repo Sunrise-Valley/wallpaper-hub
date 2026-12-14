@@ -16,10 +16,13 @@ is added when the three files are collected for a release.
 
 - `/usr/bin/wallpaper-hub` — libcosmic front-end.
 - `/usr/bin/we-native` — layer-shell kernel.
+- `/usr/bin/we-ctl` — control-plane CLI (Python 3).
 - `/usr/lib/systemd/user/wallpaper-hub.service` and
   `wallpaper-native-kernel.service`.
-- desktop entry, hicolor icon, README/CHANGELOG/ARCHITECTURE/COMPATIBILITY/SECURITY
-  and `THIRD_PARTY_NOTICES.md` under `/usr/share/doc/wallpaper-hub/`.
+- desktop entry, AppStream metadata (`/usr/share/metainfo/`), hicolor icon,
+  manual pages under `/usr/share/man/man1/`, and
+  README/CHANGELOG/ARCHITECTURE/COMPATIBILITY/SECURITY and
+  `THIRD_PARTY_NOTICES.md` under `/usr/share/doc/wallpaper-hub/`.
 - `Depends` is computed by `dpkg-shlibdeps`; `libegl1` and `libvulkan1` are added
   explicitly because they are loaded with `dlopen`.
 
@@ -57,6 +60,8 @@ match.
 
 1. Bump the version in `crates/wallpaper-hub/Cargo.toml` and
    `crates/we-native/Cargo.toml`; update the two lockfiles and README package names.
+   Also update the `<release>` entry in
+   `crates/wallpaper-hub/resources/app.metainfo.xml`.
 2. Move the `[Unreleased]` notes in `CHANGELOG.md` to the new version.
 3. Run the tests in each crate (`cargo test --locked`; the Steam live tests are
    ignored by default).
@@ -65,6 +70,8 @@ match.
    ```sh
    dpkg-deb -f <deb> Package Version Architecture Depends
    dpkg-deb -x <deb> /tmp/pkg && strings /tmp/pkg/usr/bin/wallpaper-hub | grep -F '<version>'
+   appstreamcli validate --no-net /tmp/pkg/usr/share/metainfo/*.metainfo.xml
+   desktop-file-validate /tmp/pkg/usr/share/applications/*.desktop
    ```
 6. Record the SHA-256 of each `.deb`.
 7. Commit, create an annotated tag, push `main` and the tag.

@@ -77,7 +77,9 @@ mkdir -p \
   "$STAGE/usr/bin" \
   "$STAGE/usr/lib/systemd/user" \
   "$STAGE/usr/share/applications" \
+  "$STAGE/usr/share/metainfo" \
   "$STAGE/usr/share/icons/hicolor/scalable/apps" \
+  "$STAGE/usr/share/man/man1" \
   "$STAGE/usr/share/doc/$PKG"
 
 # Binaries: copy then strip so the debug/symbol payload of the UI (≈50 MB
@@ -85,7 +87,13 @@ mkdir -p \
 # tree untouched.
 install -m 0755 "$WE_NATIVE" "$STAGE/usr/bin/we-native"
 install -m 0755 "$HUB_BIN"   "$STAGE/usr/bin/wallpaper-hub"
+install -m 0755 scripts/we-ctl "$STAGE/usr/bin/we-ctl"
 strip --strip-unneeded "$STAGE/usr/bin/we-native" "$STAGE/usr/bin/wallpaper-hub"
+
+# Man pages (installed uncompressed: man handles both; avoids a gzip build dependency).
+install -m 0644 packaging/man/wallpaper-hub.1 "$STAGE/usr/share/man/man1/wallpaper-hub.1"
+install -m 0644 packaging/man/we-native.1    "$STAGE/usr/share/man/man1/we-native.1"
+install -m 0644 packaging/man/we-ctl.1       "$STAGE/usr/share/man/man1/we-ctl.1"
 
 # User units live in the *system* path /usr/lib/systemd/user/ — that is where
 # systemd looks for vendor units of --user; per-user files in ~/.config shadow
@@ -97,9 +105,28 @@ install -m 0644 packaging/systemd/wallpaper-hub.service \
 
 # Desktop entry + icon (single source of truth: the crate's resources/).
 install -m 0644 crates/wallpaper-hub/resources/app.desktop \
-  "$STAGE/usr/share/applications/io.github.wallpaperhub.WallpaperHub.desktop"
+  "$STAGE/usr/share/applications/io.github.sunrise_valley.WallpaperHub.desktop"
+install -m 0644 crates/wallpaper-hub/resources/app.metainfo.xml \
+  "$STAGE/usr/share/metainfo/io.github.sunrise_valley.WallpaperHub.metainfo.xml"
 install -m 0644 crates/wallpaper-hub/resources/icons/hicolor/scalable/apps/icon.svg \
-  "$STAGE/usr/share/icons/hicolor/scalable/apps/io.github.wallpaperhub.WallpaperHub.svg"
+  "$STAGE/usr/share/icons/hicolor/scalable/apps/io.github.sunrise_valley.WallpaperHub.svg"
+
+# AppStream is what software centers read. Validate when the tool is available;
+# do not make the build depend on it (release rootfs images may not ship it).
+if command -v appstreamcli >/dev/null 2>&1; then
+  if ! appstreamcli validate --no-net \
+      "$STAGE/usr/share/metainfo/io.github.sunrise_valley.WallpaperHub.metainfo.xml" \
+      >/dev/null 2>&1; then
+    log "warning: appstreamcli validation reported problems"
+  fi
+fi
+if command -v desktop-file-validate >/dev/null 2>&1; then
+  if ! desktop-file-validate \
+      "$STAGE/usr/share/applications/io.github.sunrise_valley.WallpaperHub.desktop" \
+      >/dev/null 2>&1; then
+    log "warning: desktop-file-validate reported problems"
+  fi
+fi
 
 # Docs required by policy (§12.5): copyright + upstream docs.
 install -m 0644 README.md       "$STAGE/usr/share/doc/$PKG/README.md"      # Chinese (default)
@@ -119,7 +146,7 @@ log "computing Depends with dpkg-shlibdeps"
 mkdir -p "$SHLIB/debian"
 cat > "$SHLIB/debian/control" <<EOF
 Source: $PKG
-Section: utils
+Section: graphics
 Priority: optional
 Maintainer: $MAINTAINER
 
@@ -150,12 +177,12 @@ log "shlibs:Depends = $SHLIBS_DEPS"
 # see them: the renderer loads libEGL.so.1 (khronos-egl) and the UI's wgpu
 # back-end loads libvulkan.so.1. Without these the kernel starts and then fails
 # to get a GL context, so they belong in Depends.
-EXTRA_DEPS="libegl1, libvulkan1"
+EXTRA_DEPS="libegl1, libvulkan1, python3"
 
 # Recommend, do not depend: video wallpapers need ffmpeg and the UI's wgpu path
 # needs a Vulkan driver, but neither is required to play scene wallpapers.
 # No Steam relation of any kind: the engine reads plain directories on disk
-# (library roots, default ~/Templates) and only *optionally* looks at a Steam
+# (library roots, default ~/Pictures/Wallpapers) and only *optionally* looks at a Steam
 # workshop directory if one already exists. Suggesting the Steam client here
 # would tell users they need it, which they do not.
 RECOMMENDS="ffmpeg, mesa-vulkan-drivers"
@@ -165,7 +192,7 @@ INSTALLED_SIZE="$(du -sk --exclude=DEBIAN "$STAGE" | cut -f1)"
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: $PKG
 Version: $VERSION
-Section: utils
+Section: graphics
 Priority: optional
 Architecture: $ARCH
 Maintainer: $MAINTAINER
@@ -185,7 +212,7 @@ Description: native Wallpaper Engine scene wallpaper engine for Wayland
  (wallpaper-native-kernel.service, wallpaper-hub.service).
  .
  Video wallpapers decode through ffmpeg, hence the Recommends. Wallpapers are
- read from plain directories on disk (library roots, default ~/Templates);
+ read from plain directories on disk (library roots, default ~/Pictures/Wallpapers);
  Steam is not required and not suggested.
 EOF
 

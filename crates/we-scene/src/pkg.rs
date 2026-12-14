@@ -17,11 +17,15 @@
 //! * `offset` **相对 header_end**，不是绝对偏移
 
 use crate::{Error, Result};
+use std::io::{Read, Seek, SeekFrom};
 
 /// 名字长度上限（防脏数据把解析带飞）
 const MAX_NAME_LEN: u32 = 4096;
 /// 条目数上限
 const MAX_ENTRIES: u32 = 100_000;
+/// 流式解析时头部（条目表）的总字节上限。正常包头只有几十 KB；
+/// 给 32MB 足够覆盖超大场景，同时防止一个畸形 `name_len` 把内存吃光。
+const MAX_HEADER_BYTES: u64 = 32 * 1024 * 1024;
 
 fn u32_at(d: &[u8], o: usize) -> Result<u32> {
     d.get(o..o + 4)
@@ -91,6 +95,99 @@ impl Pkg {
             header_end: o,
             entries,
         })
+    }
+
+    /// 从可 seek 的流里**只读头部**（条目表），数据区留在磁盘上。
+    ///
+    /// 用于“只想看条目名/读几个文本条目”的场景（例如下载后的依赖扫描）：
+    /// `scene.pkg` 可能有几百 MB，没必要整包读进内存。
+    /// 读到的 `Pkg.header_end` 正好是数据区起点，配合 [`Pkg::read_entry_from`] 使用。
+    pub fn parse_stream<R: Read + Seek>(r: &mut R) -> Result<Pkg> {
+        let mut u4 = [0u8; 4];
+        r.read_exact(&mut u4).map_err(|e| Error::Io(e.to_string()))?;
+        let magic_len = u32::from_le_bytes(u4) as usize;
+        if !(4..=64).contains(&magic_len) {
+            return Err(Error::BadMagic(format!(
+                "magic 长度 {magic_len} 不合理（期望 4..=64）"
+            )));
+        }
+        let mut raw_magic = vec![0u8; magic_len];
+        r.read_exact(&mut raw_magic)
+            .map_err(|e| Error::Io(e.to_string()))?;
+        let magic = String::from_utf8_lossy(&raw_magic).to_string();
+        if !magic.starts_with("PKGV") {
+            return Err(Error::BadMagic(magic));
+        }
+
+        r.read_exact(&mut u4).map_err(|e| Error::Io(e.to_string()))?;
+        let count = u32::from_le_bytes(u4);
+        if count == 0 || count > MAX_ENTRIES {
+            return Err(Error::BadEntry(format!("条目数 {count} 不合理")));
+        }
+
+        let mut entries = Vec::with_capacity(count as usize);
+        // 头部已读字节数：4 + magic_len(magic) + 4(count)。
+        let mut header = 8u64 + magic_len as u64;
+        for i in 0..count {
+            r.read_exact(&mut u4).map_err(|e| Error::Io(e.to_string()))?;
+            let nlen = u32::from_le_bytes(u4);
+            if nlen == 0 || nlen > MAX_NAME_LEN {
+                return Err(Error::BadEntry(format!("第 {i} 条名字长度 {nlen} 不合理")));
+            }
+            let mut name = vec![0u8; nlen as usize];
+            r.read_exact(&mut name).map_err(|e| Error::Io(e.to_string()))?;
+            r.read_exact(&mut u4).map_err(|e| Error::Io(e.to_string()))?;
+            let offset = u32::from_le_bytes(u4);
+            r.read_exact(&mut u4).map_err(|e| Error::Io(e.to_string()))?;
+            let size = u32::from_le_bytes(u4);
+            entries.push(Entry {
+                name: String::from_utf8_lossy(&name).to_string(),
+                offset,
+                size,
+            });
+            header = header
+                .checked_add(4 + nlen as u64 + 8)
+                .ok_or(Error::TooShort("头部长度溢出"))?;
+            if header > MAX_HEADER_BYTES {
+                return Err(Error::BadEntry(format!(
+                    "头部超过 {} MB 上限",
+                    MAX_HEADER_BYTES / (1024 * 1024)
+                )));
+            }
+        }
+        let header_end = usize::try_from(header).map_err(|_| Error::TooShort("头部过长"))?;
+        Ok(Pkg {
+            magic,
+            header_end,
+            entries,
+        })
+    }
+
+    /// 从流里读一个条目的数据（数据区起点取 `self.header_end`）：
+    /// `max` = 单条上限；超过直接拒绝（不分配）。
+    pub fn read_entry_from<R: Read + Seek>(
+        &self,
+        r: &mut R,
+        e: &Entry,
+        max: u64,
+    ) -> Result<Vec<u8>> {
+        if e.size as u64 > max {
+            return Err(Error::Unsupported(format!(
+                "条目 {} 超过 {} MB",
+                e.name,
+                max / (1024 * 1024)
+            )));
+        }
+        let start = self
+            .header_end
+            .checked_add(e.offset as usize)
+            .ok_or(Error::TooShort("条目偏移溢出"))?;
+        r.seek(SeekFrom::Start(start as u64))
+            .map_err(|err| Error::Io(err.to_string()))?;
+        let mut buf = vec![0u8; e.size as usize];
+        r.read_exact(&mut buf)
+            .map_err(|err| Error::Io(err.to_string()))?;
+        Ok(buf)
     }
 
     /// 取某个条目的数据（名字大小写不敏感）
@@ -203,6 +300,34 @@ mod tests {
         let bytes = build_pkg(&[("a.json", b"{}")]);
         let cut = &bytes[..12];
         assert!(Pkg::parse(cut).is_err());
+    }
+
+    /// 流式解析：只读头部，条目数据按需 seek 读取；两者结果必须与整包解析一致。
+    #[test]
+    fn stream_parses_header_and_reads_entries() {
+        use std::io::Cursor;
+        let bytes = build_pkg(&[
+            ("scene.json", b"{\"x\":1}"),
+            ("materials/a.tex", b"TEXV"),
+        ]);
+        let mut cur = Cursor::new(bytes.clone());
+        let streamed = Pkg::parse_stream(&mut cur).expect("流式解析应成功");
+        let whole = Pkg::parse(&bytes).expect("整包解析应成功");
+        assert_eq!(streamed.entries, whole.entries);
+        assert_eq!(streamed.header_end, whole.header_end);
+        let e = streamed.find("scene.json").unwrap();
+        assert_eq!(
+            streamed.read_entry_from(&mut cur, e, 1024).unwrap(),
+            b"{\"x\":1}"
+        );
+        assert!(
+            streamed.read_entry_from(&mut cur, e, 3).is_err(),
+            "超过单条上限必须拒绝"
+        );
+
+        // 截断的头部不能 panic / 不能读出错位条目。
+        let mut cut = Cursor::new(bytes[..14].to_vec());
+        assert!(Pkg::parse_stream(&mut cut).is_err());
     }
 
     #[test]

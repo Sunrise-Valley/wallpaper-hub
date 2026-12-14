@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: MIT
 //
 // Wallpaper Hub —— COSMIC 原生壁纸中继客户端
 //
@@ -74,6 +74,8 @@ pub struct AppModel {
     /// 最近一次错误（连不上/请求失败）
     error: Option<String>,
     wallpapers: Vec<proto::WallpaperEntry>,
+    /// 设置页显示的库根目录（启动时算一次；避免每帧 stat/读状态文件）。
+    library_dirs_text: String,
     /// 自研内核（第二后端）状态；None = 连不上（没在 --serve）
     native: Option<native::Status>,
     /// 最近一次内核操作的说明（成功/失败都给一句人话）
@@ -254,14 +256,18 @@ pub struct AppModel {
     downloads: Vec<DownloadState>,
     /// 本次会话最近完成/失败/取消的下载（新 → 旧，最多 20 条）。
     download_history: Vec<DownloadRecord>,
+    /// 用户还没决定是否下载的跨工坊依赖（下载页在父条目下方缩进显示）。
+    pending_deps: Vec<PendingDependency>,
+    /// 选中壁纸的缺失依赖缓存（id → 依赖 id）。选中时流式扫描一次。
+    missing_deps: HashMap<String, Vec<String>>,
     /// 下载/登录相关的一句提示（失败详情走 `error`）。
     steam_note: Option<String>,
     /// 已保存 refresh token 的 Steam 账号名（只用于界面状态）。
     steam_account: Option<String>,
     /// 正在等待手机确认的二维码登录。
     steam_login: Option<SteamLoginState>,
-    /// 登录完成后要自动开始下载的工坊 id（可以多个：扫码期间连点的都排进来）。
-    pending_downloads: Vec<String>,
+    /// 登录完成后要自动开始下载的工坊条目（id + 类型；扫码期间连点的都排进来）。
+    pending_downloads: Vec<(String, steam::DownloadKind)>,
     /// 设置页当前分类（0 性能 / 1 通用 / 2 音频 / 3 指针）
     settings_tab: usize,
     /// 只给截图用：属性面板开在**底部**（`--panel-bottom`）—— 本机没有输入模拟工具，
@@ -327,6 +333,7 @@ struct SteamLoginState {
 struct DownloadState {
     id: String,
     title: String,
+    kind: steam::DownloadKind,
     phase: steam::Phase,
     bytes: u64,
     total: u64,
@@ -354,11 +361,21 @@ impl DownloadOutcome {
 struct DownloadRecord {
     id: String,
     title: String,
+    kind: steam::DownloadKind,
     outcome: DownloadOutcome,
     bytes: u64,
     total: u64,
     /// 完成 = 导入目录；失败 = 原因；取消 = 空。
     note: String,
+}
+
+/// 一个等用户确认的跨工坊依赖（下载页树形行 + 属性页入口）。
+#[derive(Debug, Clone)]
+struct PendingDependency {
+    parent_id: String,
+    dep_id: String,
+    /// 工坊搜索结果里能查到就用标题，否则显示 `工坊依赖 <id>`。
+    title: String,
 }
 
 impl DownloadState {
@@ -475,6 +492,10 @@ pub enum Message {
     SelectWorkshop(String),
     /// 下载一条工坊壁纸（未登录时先弹二维码；已登录时与其它下载并行）
     SteamDownload(String),
+    /// 下载一个缺失的跨工坊依赖（允许纯素材包，安全检查不变）
+    SteamDownloadDependency(String),
+    /// 暂不处理一个依赖：只收起下载页的树形行，属性页仍然显示下载入口
+    DismissDependency { parent: String, dep: String },
     /// 取消一条正在下载的工坊壁纸
     SteamCancel(String),
     /// 启动 Steam 手机 App 扫码登录
@@ -544,6 +565,8 @@ pub enum Message {
     AudioSinksRefresh,
     /// 详情面板的「打开目录」：用文件管理器打开选中壁纸的目录
     OpenSelectedDir,
+    /// 设置页的「打开壁纸目录」：打开当前主库根目录
+    OpenLibraryDir,
     /// 详情面板的「取消」：放弃选中
     Deselect,
     /// 已安装页的排序方式（下标指向 `SORTS`）
@@ -655,6 +678,8 @@ fn msg_name(m: &Message) -> &'static str {
         Message::ToggleBrowseFilter => "ToggleBrowseFilter",
         Message::ToggleMini => "ToggleMini",
         Message::SteamDownload(_) => "SteamDownload",
+        Message::SteamDownloadDependency(_) => "SteamDownloadDependency",
+        Message::DismissDependency { .. } => "DismissDependency",
         Message::SteamCancel(_) => "SteamCancel",
         Message::SteamEvent(_) => "SteamEvent",
         Message::SteamLogin => "SteamLogin",
@@ -723,7 +748,7 @@ impl cosmic::Application for AppModel {
     type Executor = cosmic::executor::Default;
     type Flags = String;
     type Message = Message;
-    const APP_ID: &'static str = "io.github.wallpaperhub.WallpaperHub";
+    const APP_ID: &'static str = crate::paths::APP_ID;
 
     fn core(&self) -> &cosmic::Core {
         &self.core
@@ -759,6 +784,10 @@ impl cosmic::Application for AppModel {
         core: cosmic::Core,
         flags: Self::Flags,
     ) -> (Self, Task<cosmic::Action<Self::Message>>) {
+        // 路径/应用 ID 升级迁移必须在第一次读配置/状态之前完成。
+        crate::paths::migrate_legacy_data();
+        crate::paths::migrate_cosmic_config(crate::paths::LEGACY_APP_ID, Self::APP_ID);
+
         let mut nav = nav_bar::Model::default();
 
         nav.insert()
@@ -954,6 +983,20 @@ impl cosmic::Application for AppModel {
         let filter_lines = config.workshop_filter_state.clone();
         let filter_fold = fold_from_lines(&config.workshop_fold);
 
+        // 设置页显示的库根目录：启动时算一次，避免每帧 stat/读状态文件。
+        let library_dirs_text = {
+            let roots = crate::wp::library::user_roots(&config.library_dirs);
+            if roots.is_empty() {
+                "（无）".to_string()
+            } else {
+                roots
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            }
+        };
+
         // 2026-12-04：帧率**单一真源** —— 壁纸目录 `.wallpaper-hub.json` > 设置页全局默认。
         // 没有逐场景表、没有自适应降档；越界只在夹紧时出声。
         eprintln!(
@@ -1001,6 +1044,7 @@ impl cosmic::Application for AppModel {
             color_persist_last: None,
             error: None,
             wallpapers: Vec::new(),
+            library_dirs_text,
             native: None,
             native_note: None,
             backend_native: start_native,
@@ -1086,6 +1130,8 @@ impl cosmic::Application for AppModel {
             mini_layer: None,
             downloads: Vec::new(),
             download_history: Vec::new(),
+            pending_deps: Vec::new(),
+            missing_deps: HashMap::new(),
             steam_note: None,
             steam_account: steam::saved_account(),
             steam_login: None,
@@ -1127,6 +1173,7 @@ impl cosmic::Application for AppModel {
             app.downloads.push(DownloadState {
                 id: "demo-1".into(),
                 title: "演示：大型视频壁纸（下载中）".into(),
+                kind: steam::DownloadKind::Wallpaper,
                 phase: steam::Phase::Downloading,
                 bytes: 193_273_856,
                 total: 458_752_000,
@@ -1134,6 +1181,7 @@ impl cosmic::Application for AppModel {
             app.downloads.push(DownloadState {
                 id: "demo-2".into(),
                 title: "演示：场景壁纸（校验中）".into(),
+                kind: steam::DownloadKind::Wallpaper,
                 phase: steam::Phase::Verifying,
                 bytes: 84_934_656,
                 total: 84_934_656,
@@ -1141,14 +1189,16 @@ impl cosmic::Application for AppModel {
             app.download_history.push(DownloadRecord {
                 id: "demo-3".into(),
                 title: "演示：已完成的壁纸".into(),
+                kind: steam::DownloadKind::Wallpaper,
                 outcome: DownloadOutcome::Done,
                 bytes: 12_345_678,
                 total: 12_345_678,
-                note: "/home/dev/Templates/demo-3".into(),
+                note: "~/Pictures/Wallpapers/demo-3".into(),
             });
             app.download_history.push(DownloadRecord {
                 id: "demo-4".into(),
                 title: "演示：失败的壁纸".into(),
+                kind: steam::DownloadKind::Wallpaper,
                 outcome: DownloadOutcome::Failed,
                 bytes: 1_048_576,
                 total: 20_000_000,
@@ -1157,10 +1207,16 @@ impl cosmic::Application for AppModel {
             app.download_history.push(DownloadRecord {
                 id: "demo-5".into(),
                 title: "演示：已取消的壁纸".into(),
+                kind: steam::DownloadKind::Wallpaper,
                 outcome: DownloadOutcome::Cancelled,
                 bytes: 4_194_304,
                 total: 80_000_000,
                 note: String::new(),
+            });
+            app.pending_deps.push(PendingDependency {
+                parent_id: "demo-3".into(),
+                dep_id: "2098390419".into(),
+                title: "演示：缺失的工坊依赖".into(),
             });
         }
 
@@ -1292,8 +1348,12 @@ impl cosmic::Application for AppModel {
             let task = app.update(Message::SetCardSize(i));
             command = Task::batch(vec![command, task]);
         }
-        // 启动就先用**本地扫描**把列表填上：扫的是**本地库根目录**（默认 `~/Templates`）
-        // 加可选的 Steam 工坊目录 —— 这个程序不需要 Steam 客户端，壁纸在哪就扫哪。
+        // 启动就先用**本地扫描**把列表填上：扫的是**本地库根目录**（默认
+        // `~/Pictures/Wallpapers`，旧的 `~/Templates` 作为次级根）加可选的 Steam
+        // 工坊目录 —— 这个程序不需要 Steam 客户端，壁纸在哪就扫哪。
+        if let Some(root) = crate::wp::library::ensure_default_root(&app.config.library_dirs) {
+            eprintln!("[library] 默认壁纸库：{}", root.display());
+        }
         app.sync_library_roots();
         app.adopt_wallpapers(local::scan_with(&app.config.library_dirs));
         // 启动参数：选中第一条 / 指定的那一条（截图/验证右侧详情面板）
@@ -2592,33 +2652,18 @@ impl cosmic::Application for AppModel {
 
             // ── Steam 工坊下载（手机 App 扫码登录；不经过密码/终端）────────────
             Message::SteamDownload(id) => {
-                // 已经在下：不重复起任务。
-                if self.downloads.iter().any(|d| d.id == id) {
-                    self.steam_note = Some("这个壁纸已经在下载了".into());
-                    return Task::none();
-                }
-                // 正在扫码登录：排进登录后的队列（扫码期间可以连点多条）。
-                if self.steam_login.is_some() {
-                    if !self.pending_downloads.contains(&id) {
-                        self.pending_downloads.push(id);
-                    }
-                    self.steam_note = Some("已加入下载队列，扫码登录完成后自动开始".into());
-                    return Task::none();
-                }
-                if !steam::has_token() {
-                    // 没登录：把这条记为待下载，先走扫码；登录完成自动继续。
-                    if !self.pending_downloads.contains(&id) {
-                        self.pending_downloads.push(id.clone());
-                    }
-                    if let Err(e) = self.steam_begin_login() {
-                        self.pending_downloads.retain(|p| p != &id);
-                        self.error = Some(e);
-                    }
-                    return Task::none();
-                }
-                if let Err(e) = self.steam_begin_download(id) {
+                if let Err(e) = self.steam_request_download(id, steam::DownloadKind::Wallpaper) {
                     self.error = Some(e);
                 }
+            }
+            Message::SteamDownloadDependency(id) => {
+                if let Err(e) = self.steam_request_download(id, steam::DownloadKind::Dependency) {
+                    self.error = Some(e);
+                }
+            }
+            Message::DismissDependency { parent, dep } => {
+                self.pending_deps
+                    .retain(|p| !(p.parent_id == parent && p.dep_id == dep));
             }
             Message::SteamCancel(id) => {
                 if steam::cancel_download(&id) {
@@ -2671,8 +2716,8 @@ impl cosmic::Application for AppModel {
                     self.steam_note = Some(format!("Steam 登录成功：{account}"));
                     self.error = None;
                     let pending = std::mem::take(&mut self.pending_downloads);
-                    for id in pending {
-                        if let Err(e) = self.steam_begin_download(id) {
+                    for (id, kind) in pending {
+                        if let Err(e) = self.steam_begin_download_kind(id, kind) {
                             self.error = Some(e);
                         }
                     }
@@ -2696,17 +2741,74 @@ impl cosmic::Application for AppModel {
                         }
                     }
                 }
-                steam::Event::Done { id, dir } => {
-                    self.finish_download(
-                        &id,
-                        DownloadOutcome::Done,
-                        dir.display().to_string(),
-                    );
-                    self.steam_note = Some(format!("已下载并导入：{}", dir.display()));
+                steam::Event::Done { id, dir, deps } => {
+                    // 这次完成的是不是用户点下来的依赖？决定完成后是否切到 B。
+                    let was_dependency = self.pending_deps.iter().any(|p| p.dep_id == id);
+                    // 下载 B 之前记下引用它的父壁纸：如果父壁纸正在播，完成后要重建一次。
+                    let parents: Vec<String> = self
+                        .pending_deps
+                        .iter()
+                        .filter(|p| p.dep_id == id)
+                        .map(|p| p.parent_id.clone())
+                        .collect();
+                    self.pending_deps.retain(|p| p.dep_id != id);
+
+                    let missing: Vec<String> = deps
+                        .into_iter()
+                        .filter(|d| d != &id && crate::wp::library::resolve_id(d).is_none())
+                        .collect();
+                    let mut note = format!("已下载并导入：{}", dir.display());
+                    if !missing.is_empty() {
+                        note.push_str(&format!(
+                            "；发现 {} 个缺失的跨工坊依赖：{}",
+                            missing.len(),
+                            missing.join("、")
+                        ));
+                    }
+                    self.finish_download(&id, DownloadOutcome::Done, note.clone());
+                    self.steam_note = Some(note);
                     self.error = None;
+
                     // 和「刷新」走同一条扫描路径；目标目录已经在用户库根里。
                     self.refresh_wallpapers();
-                    if self.wallpapers.iter().any(|w| w.id == id) {
+                    for dep in missing {
+                        if library::resolve_id(&dep).is_some() {
+                            continue;
+                        }
+                        if !self
+                            .pending_deps
+                            .iter()
+                            .any(|p| p.parent_id == id && p.dep_id == dep)
+                        {
+                            let title = self.dependency_title(&dep);
+                            self.pending_deps.push(PendingDependency {
+                                parent_id: id.clone(),
+                                dep_id: dep,
+                                title,
+                            });
+                        }
+                    }
+
+                    // 依赖落盘后，正在播的父壁纸需要重新 apply 才会重建跨件贴图。
+                    for parent in parents {
+                        let dir = self
+                            .wallpapers
+                            .iter()
+                            .find(|w| w.id == parent)
+                            .and_then(native::entry_dir);
+                        if let Some(dir) = dir {
+                            let playing = self
+                                .native
+                                .as_ref()
+                                .map(|s| s.path.clone())
+                                .unwrap_or_default();
+                            if native::playing_matches_dir(&playing, &dir) {
+                                self.apply_native(&parent);
+                            }
+                        }
+                    }
+
+                    if !was_dependency && self.wallpapers.iter().any(|w| w.id == id) {
                         return self.update(Message::Select(id));
                     }
                 }
@@ -2950,6 +3052,18 @@ impl cosmic::Application for AppModel {
                     if let Err(err) = open::that_detached(&dir) {
                         self.error = Some(format!("打不开目录：{err}"));
                     }
+                }
+            }
+
+            Message::OpenLibraryDir => {
+                let root = crate::wp::library::user_roots(&self.config.library_dirs)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(crate::paths::default_wallpaper_root);
+                if let Err(err) = std::fs::create_dir_all(&root) {
+                    self.error = Some(format!("建不了壁纸目录 {}：{err}", root.display()));
+                } else if let Err(err) = open::that_detached(&root) {
+                    self.error = Some(format!("打不开壁纸目录：{err}"));
                 }
             }
 
@@ -3213,7 +3327,7 @@ impl AppModel {
             })),
         );
         let tasks = vec![Task::done(cosmic::Action::Surface(action))];
-        let app_id = "io.github.wallpaperhub.WallpaperHub".to_string();
+        let app_id = win_activate::APP_ID.to_string();
         std::thread::Builder::new()
             .name("mini-minimize".into())
             .spawn(move || {
@@ -3238,7 +3352,7 @@ impl AppModel {
             let action = cosmic::surface::action::destroy_layer_shell::<Message>(id);
             tasks.push(Task::done(cosmic::Action::Surface(action)));
         }
-        let app_id = "io.github.wallpaperhub.WallpaperHub".to_string();
+        let app_id = win_activate::APP_ID.to_string();
         std::thread::Builder::new()
             .name("mini-unminimize".into())
             .spawn(move || {
@@ -3566,24 +3680,32 @@ impl AppModel {
 
     /// 收尾一条下载：从进行中列表移除，并记进「下载」页的最近任务（最多 20 条）。
     fn finish_download(&mut self, id: &str, outcome: DownloadOutcome, note: String) {
-        let (title, bytes, total) = self
+        let (title, kind, bytes, total) = self
             .downloads
             .iter()
             .find(|d| d.id == id)
-            .map(|d| (d.title.clone(), d.bytes, d.total))
+            .map(|d| (d.title.clone(), d.kind, d.bytes, d.total))
             .or_else(|| {
                 self.discover_items
                     .iter()
                     .find(|i| i.id == id)
-                    .map(|i| (i.title.clone(), 0, i.size_bytes))
+                    .map(|i| (i.title.clone(), steam::DownloadKind::Wallpaper, 0, i.size_bytes))
             })
-            .unwrap_or_else(|| (id.to_string(), 0, 0));
+            .unwrap_or_else(|| {
+                let kind = if self.pending_deps.iter().any(|p| p.dep_id == id) {
+                    steam::DownloadKind::Dependency
+                } else {
+                    steam::DownloadKind::Wallpaper
+                };
+                (id.to_string(), kind, 0, 0)
+            });
         self.downloads.retain(|d| d.id != id);
         self.download_history.insert(
             0,
             DownloadRecord {
                 id: id.to_string(),
                 title,
+                kind,
                 outcome,
                 bytes,
                 total,
@@ -3593,23 +3715,99 @@ impl AppModel {
         self.download_history.truncate(20);
     }
 
-    /// 已登录时开始下载；二维码/登录态检查在 `steam` 模块里也会再做一遍。
-    fn steam_begin_download(&mut self, id: String) -> Result<(), String> {
+    /// 用户点下载（普通壁纸或依赖）：负责登录排队、标题和下载状态。
+    ///
+    /// 普通壁纸仍然要求工坊搜索结果里有这一条（拿标题/标签并拦截 application/web）；
+    /// 依赖作品允许不在当前搜索结果里，标题退化为 `工坊依赖 <id>`。
+    fn steam_request_download(
+        &mut self,
+        id: String,
+        kind: steam::DownloadKind,
+    ) -> Result<(), String> {
         if self.downloads.iter().any(|d| d.id == id) {
             return Err("这个壁纸已经在下载了".into());
         }
-        let Some(item) = self.discover_items.iter().find(|i| i.id == id).cloned() else {
-            return Err(format!("工坊列表里没有 {id}，先重新搜索一下"));
-        };
-        if item
-            .tags
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case("application") || t.eq_ignore_ascii_case("web"))
-        {
-            return Err(format!(
-                "{} 是 application/web 类型：这类壁纸会携带可执行代码，本内核不支持也不下载。",
-                item.title
-            ));
+        if kind == steam::DownloadKind::Dependency {
+            // 属性页的下载入口没有树形行：顺手补一条，完成时才能知道要刷新哪张父壁纸。
+            if let Some(parent) = self.selected.clone()
+                && self
+                    .missing_deps
+                    .get(&parent)
+                    .is_some_and(|deps| deps.contains(&id))
+                && !self
+                    .pending_deps
+                    .iter()
+                    .any(|p| p.parent_id == parent && p.dep_id == id)
+            {
+                let title = self.dependency_title(&id);
+                self.pending_deps.push(PendingDependency {
+                    parent_id: parent,
+                    dep_id: id.clone(),
+                    title,
+                });
+            }
+        }
+        if kind == steam::DownloadKind::Wallpaper {
+            let item = self
+                .discover_items
+                .iter()
+                .find(|i| i.id == id)
+                .ok_or_else(|| format!("工坊列表里没有 {id}，先重新搜索一下"))?;
+            if item
+                .tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("application") || t.eq_ignore_ascii_case("web"))
+            {
+                return Err(format!(
+                    "{} 是 application/web 类型：这类壁纸会携带可执行代码，本内核不支持也不下载。",
+                    item.title
+                ));
+            }
+        }
+
+        // 正在扫码或还没登录：排进登录后的队列（扫码期间可以连点多条）。
+        if self.steam_login.is_some() || !steam::has_token() {
+            let entry = (id.clone(), kind);
+            if !self.pending_downloads.contains(&entry) {
+                self.pending_downloads.push(entry.clone());
+            }
+            if self.steam_login.is_none()
+                && let Err(e) = self.steam_begin_login()
+            {
+                self.pending_downloads.retain(|p| p != &entry);
+                return Err(e);
+            }
+            self.steam_note = Some("已加入下载队列，扫码登录完成后自动开始".into());
+            return Ok(());
+        }
+
+        self.steam_begin_download_kind(id, kind)
+    }
+
+    /// 已登录时真正开始下载；二维码/登录态检查在 `steam` 模块里也会再做一遍。
+    fn steam_begin_download_kind(
+        &mut self,
+        id: String,
+        kind: steam::DownloadKind,
+    ) -> Result<(), String> {
+        if self.downloads.iter().any(|d| d.id == id) {
+            return Err("这个壁纸已经在下载了".into());
+        }
+        let item = self.discover_items.iter().find(|i| i.id == id).cloned();
+        if kind == steam::DownloadKind::Wallpaper {
+            let Some(item) = item.as_ref() else {
+                return Err(format!("工坊列表里没有 {id}，先重新搜索一下"));
+            };
+            if item
+                .tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("application") || t.eq_ignore_ascii_case("web"))
+            {
+                return Err(format!(
+                    "{} 是 application/web 类型：这类壁纸会携带可执行代码，本内核不支持也不下载。",
+                    item.title
+                ));
+            }
         }
         if !steam::has_token() {
             return Err("还没登录 Steam：先扫码登录一次".into());
@@ -3620,28 +3818,74 @@ impl AppModel {
         else {
             return Err("没有可用的壁纸库根目录".into());
         };
-        steam::start_download(id.clone(), target_root)?;
+        let title = item
+            .as_ref()
+            .map(|i| i.title.clone())
+            .unwrap_or_else(|| format!("工坊依赖 {id}"));
+        let total = item.as_ref().map(|i| i.size_bytes).unwrap_or(0);
+        steam::start_download(id.clone(), target_root, kind)?;
         self.error = None;
-        self.steam_note = Some(format!("开始下载：{}", item.title));
+        self.steam_note = Some(format!("开始下载：{title}"));
         self.downloads.push(DownloadState {
             id,
-            title: item.title,
+            title,
+            kind,
             phase: steam::Phase::Starting,
             bytes: 0,
-            total: item.size_bytes,
+            total,
         });
         Ok(())
     }
 
-    fn refresh_wallpapers(&mut self) {
-        // 列表**永远**来自本地扫描：磁盘上 project.json + scene.pkg 就够（自研内核走这条路），
-        // 不用问任何人要。扫描根目录 = 用户自定义目录（默认 `~/Templates`）+ 可选的 Steam
-        // 工坊目录（`wp::library`）；Steam 没装就是少一处来源，不是错误。
-        self.sync_library_roots();
-        self.adopt_wallpapers(local::scan_with(&self.config.library_dirs));
+    /// 工坊搜索结果里有标题就用标题，否则用 id 的通用称呼。
+    fn dependency_title(&self, dep: &str) -> String {
+        self.discover_items
+            .iter()
+            .find(|i| i.id == dep)
+            .map(|i| i.title.clone())
+            .unwrap_or_else(|| format!("工坊依赖 {dep}"))
     }
 
-    /// 把**有效的**库根目录写进状态文件 `~/.local/share/wallpaper-hub/library_dirs`
+    /// 选中壁纸时扫描一次包内缺失的跨工坊引用；已在本地的依赖不提示。
+    fn refresh_missing_deps(&mut self, id: &str) {
+        let dir = self
+            .wallpapers
+            .iter()
+            .find(|w| w.id == id)
+            .and_then(native::entry_dir);
+        match dir {
+            Some(dir) => self.scan_missing_deps(id, &dir),
+            None => {
+                self.missing_deps.remove(id);
+            }
+        }
+    }
+
+    fn scan_missing_deps(&mut self, id: &str, dir: &Path) {
+        let deps: Vec<String> = crate::wp::deps::missing_workshop_deps(dir, id)
+            .into_iter()
+            .filter(|d| library::resolve_id(d).is_none())
+            .collect();
+        self.missing_deps.insert(id.to_string(), deps);
+    }
+
+    fn refresh_wallpapers(&mut self) {
+        // 列表**永远**来自本地扫描：磁盘上 project.json + scene.pkg 就够（自研内核走这条路），
+        // 不用问任何人要。扫描根目录 = 用户自定义目录（默认 `~/Pictures/Wallpapers`，
+        // 旧 `~/Templates` 次级）+ 可选的 Steam 工坊目录（`wp::library`）；
+        // Steam 没装就是少一处来源，不是错误。
+        self.sync_library_roots();
+        self.adopt_wallpapers(local::scan_with(&self.config.library_dirs));
+        // 目录可能换了/依赖可能已经落盘：缓存和待办都要按当前磁盘重新判断。
+        self.missing_deps.clear();
+        self.pending_deps
+            .retain(|p| library::resolve_id(&p.dep_id).is_none());
+        if let Some(id) = self.selected.clone() {
+            self.refresh_missing_deps(&id);
+        }
+    }
+
+    /// 把**有效的**库根目录写进状态文件 `$XDG_DATA_HOME/wallpaper-hub/library_dirs`
     /// （`wp::library`）：常驻内核按 id 找目录时读同一份 ⇒ 界面里换了目录之后
     /// 内核**不用重启**也能找到新位置。写失败只是回到"内核只认自己的那几处"，不影响界面。
     fn sync_library_roots(&self) {
@@ -3955,6 +4199,14 @@ impl AppModel {
             .iter()
             .find(|w| w.id == id)
             .map(|e| PathBuf::from(&e.resource));
+
+        // 选中时顺手扫一次“包内缺失、且本地也没有”的跨工坊依赖（流式读包头，毫秒级）。
+        match dir.as_deref() {
+            Some(d) => self.scan_missing_deps(&id, d),
+            None => {
+                self.missing_deps.remove(&id);
+            }
+        }
 
         // 面板顶部大图的**源文件**：默认封面；若目录里还有**像素比封面更多**的本地图
         // （作者的高分辨率帧/作者图），优先用它 —— 但显示尺寸不会把图拉大（见 `preview_display_size`）。
@@ -4322,7 +4574,7 @@ impl AppModel {
         let body: Element<_> = if list.is_empty() {
             widget::container(we_ui::label(
                 if all.is_empty() {
-                    "没有壁纸（或当前筛选下没有）。把 scene 壁纸目录放进本地库根目录（默认 ~/Templates），再点「刷新」。不需要 Steam。"
+                    "没有壁纸（或当前筛选下没有）。把 scene 壁纸目录放进本地库根目录（默认 ~/Pictures/Wallpapers；旧的 ~/Templates 也会扫描），再点「刷新」。不需要 Steam。"
                 } else {
                     "这一页是空的（条数刚刚变少）—— 用下面的翻页条回到别的页。"
                 },
@@ -5501,7 +5753,7 @@ impl AppModel {
         // `application` / `web` 类型连下载都不发起 —— 自研内核不支持，而且这类内容
         // 正是恶意样本的高发区。
         let awaiting_here = self.steam_login.is_some()
-            && self.pending_downloads.iter().any(|p| p == &id);
+            && self.pending_downloads.iter().any(|(p, _)| p == &id);
         if awaiting_here {
             col = col.push(we_ui::label(
                 "用 Steam 手机 App 扫码，确认后自动开始下载",
@@ -5724,6 +5976,43 @@ impl AppModel {
             we_ui::gray_class(),
             Message::OpenSelectedDir,
         ));
+        if let Some(deps) = self.missing_deps.get(&id)
+            && !deps.is_empty()
+        {
+            col = col.push(we_ui::section("跨工坊依赖"));
+            col = col.push(we_ui::label(
+                "此壁纸引用了其它工坊作品，但本包内没有这些素材；下载后重新应用本壁纸即可。",
+                11.0,
+                we_ui::ink_dim(),
+            ));
+            for dep in deps {
+                let downloading = self.downloads.iter().any(|d| d.id == *dep);
+                let title = self.dependency_title(dep);
+                let text = if title == format!("工坊依赖 {dep}") {
+                    title
+                } else {
+                    format!("{title}（{dep}）")
+                };
+                let mut row = widget::row::with_capacity(2)
+                    .spacing(8.0)
+                    .align_y(Alignment::Center);
+                row = row.push(
+                    widget::container(we_ui::label(text, 12.0, we_ui::ink_text()))
+                        .width(Length::Fill),
+                );
+                if downloading {
+                    row = row.push(we_ui::label("下载中…", 10.5, we_ui::ink_dim()));
+                } else {
+                    row = row.push(we_ui::icon_button(
+                        "下载",
+                        "cloud-download-symbolic",
+                        we_ui::gray_class(),
+                        Message::SteamDownloadDependency(dep.clone()),
+                    ));
+                }
+                col = col.push(row);
+            }
+        }
         if !entry.external_id.is_empty() {
             let url = format!(
                 "https://steamcommunity.com/sharedfiles/filedetails/?id={}",
@@ -7741,15 +8030,9 @@ fn text_key(id: &str, key: &str) -> String {
 // ── 本程序自己的数据目录（属性覆盖表 / 播放列表）────────────────────────
 
 fn data_dir() -> std::path::PathBuf {
-    // `WPHUB_DATA_DIR` 只给**脚本化验收/测试**用（把覆盖表与预设落到临时目录，
-    // 不动用户真正的 `~/.local/share/wallpaper-hub`）；不设时逐字节等于原来那条路。
-    if let Ok(d) = std::env::var("WPHUB_DATA_DIR") {
-        if !d.trim().is_empty() {
-            return std::path::PathBuf::from(d);
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/dev".into());
-    std::path::PathBuf::from(home).join(".local/share/wallpaper-hub")
+    // 统一走 XDG：`$XDG_DATA_HOME/wallpaper-hub`（默认 `~/.local/share/wallpaper-hub`）。
+    // `WPHUB_DATA_DIR` 的脚本化覆盖在 `paths::data_dir` 里处理。
+    crate::paths::data_dir()
 }
 
 fn overrides_path() -> std::path::PathBuf {
@@ -7992,6 +8275,45 @@ fn perf_msg_from_name(name: &str) -> Option<Message> {
 impl AppModel {
     /// 设置页：**能效**（发给内核的运行时参数）+ 应用级的事。
     /// 「画面」（缩放/色彩）在右侧详情面板里，属性在「属性」分组里。
+    /// 下载页里父条目下方缩进的依赖行：下载 / 暂不。
+    fn view_pending_dep_row(&self, p: &PendingDependency) -> Element<'_, Message> {
+        let downloading = self.downloads.iter().any(|d| d.id == p.dep_id);
+        let mut row = widget::row::with_capacity(4)
+            .spacing(8.0)
+            .align_y(Alignment::Center)
+            .padding([0.0, 0.0, 0.0, 18.0]);
+        row = row.push(we_ui::label("└─", 12.0, we_ui::ink_dim()));
+        let title = if p.title == format!("工坊依赖 {}", p.dep_id) {
+            p.title.clone()
+        } else {
+            format!("{}（{}）", p.title, p.dep_id)
+        };
+        row = row.push(
+            widget::container(we_ui::label(title, 12.5, we_ui::ink_text()))
+                .width(Length::Fill),
+        );
+        if downloading {
+            row = row.push(we_ui::label("下载中…", 10.5, we_ui::ink_dim()));
+        } else {
+            row = row.push(we_ui::icon_button(
+                "下载",
+                "cloud-download-symbolic",
+                we_ui::gray_class(),
+                Message::SteamDownloadDependency(p.dep_id.clone()),
+            ));
+            row = row.push(we_ui::icon_button(
+                "暂不",
+                "process-stop-symbolic",
+                we_ui::ghost_class(),
+                Message::DismissDependency {
+                    parent: p.parent_id.clone(),
+                    dep: p.dep_id.clone(),
+                },
+            ));
+        }
+        row.into()
+    }
+
     /// 「下载」页：进行中的任务（进度 + 取消）和本次会话的最近任务。
     ///
     /// 放在独立页面而不是塞进设置卡：多个任务同时跑时设置页根本放不下，
@@ -8083,11 +8405,16 @@ impl AppModel {
                         }
                     }
                     DownloadOutcome::Failed | DownloadOutcome::Cancelled => {
+                        let retry = if rec.kind == steam::DownloadKind::Dependency {
+                            Message::SteamDownloadDependency(rec.id.clone())
+                        } else {
+                            Message::SteamDownload(rec.id.clone())
+                        };
                         row = row.push(we_ui::icon_button(
                             "重试",
                             "view-refresh-symbolic",
                             we_ui::gray_class(),
-                            Message::SteamDownload(rec.id.clone()),
+                            retry,
                         ));
                     }
                 }
@@ -8107,6 +8434,27 @@ impl AppModel {
                     let note: String = rec.note.chars().take(200).collect();
                     body = body.push(we_ui::label(note, 10.5, we_ui::ink_dim()));
                 }
+                for dep in self.pending_deps.iter().filter(|p| p.parent_id == rec.id) {
+                    body = body.push(self.view_pending_dep_row(dep));
+                }
+            }
+        }
+
+        // 父条目已经掉出「最近任务」（最多 20 条）时，依赖仍要能看到/处理。
+        let known_parents: Vec<&str> = self
+            .download_history
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        let orphans: Vec<&PendingDependency> = self
+            .pending_deps
+            .iter()
+            .filter(|p| !known_parents.contains(&p.parent_id.as_str()))
+            .collect();
+        if !orphans.is_empty() {
+            body = body.push(we_ui::section("待处理依赖"));
+            for dep in orphans {
+                body = body.push(self.view_pending_dep_row(dep));
             }
         }
 
@@ -8129,13 +8477,8 @@ impl AppModel {
         let spacing = cosmic::theme::spacing();
         let (scale, effects, sleep) = config::effective(&self.config);
         let current = config::preset_for(&scale, &effects, &sleep).unwrap_or("custom");
-        // 设置页底部显示**配置的**库根目录。只读配置、不探磁盘：这一行每帧都会重建，
-        // 而 `library::roots` 要 stat 几个 Steam 候选目录 + 读 libraryfolders.vdf。
-        let dirs_text = if self.config.library_dirs.is_empty() {
-            "~/Templates（默认）".to_string()
-        } else {
-            self.config.library_dirs.join(" · ")
-        };
+        // 设置页底部显示**实际的**库根目录（启动时算好，避免每帧读状态文件）。
+        let dirs_text = self.library_dirs_text.clone();
 
         // 设置页拆成几张分区卡：性能 / 应用 / 音频 / 指针。
         // 每张卡自己带标题与说明，长表单不再是一整块滚动内容。
@@ -8257,12 +8600,18 @@ impl AppModel {
                 Message::RestartKernel,
             ),
         ));
-        let lib_row: Element<'_, Message> = widget::row::with_capacity(2)
+        let lib_row: Element<'_, Message> = widget::row::with_capacity(3)
             .push(we_ui::icon_button(
                 "重新扫描",
                 "view-refresh-symbolic",
                 we_ui::gray_class(),
                 Message::Refresh,
+            ))
+            .push(we_ui::icon_button(
+                "打开壁纸目录",
+                "folder-symbolic",
+                we_ui::gray_class(),
+                Message::OpenLibraryDir,
             ))
             .push(we_ui::label(
                 format!("{} 张", self.wallpapers.len()),
@@ -9449,7 +9798,7 @@ mod prop_tests {
     /// 打印「可编辑控件数 / 各跳过项 / 只读块数」，并钉住数字 —— 面板里不该再有没意义的输入框。
     #[test]
     fn real_projects_have_no_meaningless_editable_controls() {
-        // 本地库根目录（默认 `~/Templates`；"搬过家"的工坊内容照样找得到）
+        // 本地库根目录（默认 `~/Pictures/Wallpapers`，旧 `~/Templates` 次级；"搬过家"的工坊内容照样找得到）
         let base = crate::wp::library::roots(&[])
             .into_iter()
             .next()
@@ -9581,7 +9930,7 @@ mod prop_tests {
     /// ⇒ 这条近似规则在真数据上就是错的，所以不能用。
     #[test]
     fn no_group_signal_so_author_bools_stay_independent() {
-        // 本地库根目录（默认 `~/Templates`；"搬过家"的工坊内容照样找得到）
+        // 本地库根目录（默认 `~/Pictures/Wallpapers`，旧 `~/Templates` 次级；"搬过家"的工坊内容照样找得到）
         let base = crate::wp::library::roots(&[])
             .into_iter()
             .next()
@@ -9847,7 +10196,7 @@ mod prop_tests {
     /// 色盘 ⇒ 10 → 7，**两边都 +1，差仍为 3**），所以这条测试也是那两次改动的回归网。
     #[test]
     fn real_projects_gate_rows_by_condition() {
-        // 本地库根目录（默认 `~/Templates`；"搬过家"的工坊内容照样找得到）
+        // 本地库根目录（默认 `~/Pictures/Wallpapers`，旧 `~/Templates` 次级；"搬过家"的工坊内容照样找得到）
         let base = crate::wp::library::roots(&[])
             .into_iter()
             .next()

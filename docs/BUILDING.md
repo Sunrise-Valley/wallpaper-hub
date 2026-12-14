@@ -88,7 +88,7 @@ crates/we-native/target/release/we-native --serve "$XDG_RUNTIME_DIR/we-native.so
 
 # in another terminal
 ./scripts/we-ctl status
-./scripts/we-ctl apply-scene ~/Templates/<id>      # or just <id>: the kernel looks it up in the library roots
+./scripts/we-ctl apply-scene ~/Pictures/Wallpapers/<id>   # or just <id>: the kernel looks it up in the library roots
 ./scripts/we-ctl pause
 ./scripts/we-ctl quit
 ```

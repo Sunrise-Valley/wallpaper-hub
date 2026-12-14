@@ -4,6 +4,68 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.4] - 2026-12-14
+
+### Changed — 路径与安装
+
+* 壁纸库默认目录改为 `${XDG_PICTURES_DIR:-$HOME/Pictures}/Wallpapers`
+  （本机 `~/Pictures/Wallpapers`）；旧的 `~/Templates` 若存在会作为**次级目录**继续
+  扫描，已有壁纸不搬家。下载/导入进新的主目录。
+* 应用数据统一走 `XDG_DATA_HOME`（默认 `~/.local/share/wallpaper-hub`）；
+  旧 `~/.local/share/wallpaper-hub` 里的状态文件会复制到新位置，不覆盖已有文件。
+* 应用 ID 改为 `io.github.sunrise_valley.WallpaperHub`；桌面文件/图标/托盘/窗口
+  `app_id` 同步更新，旧 cosmic 配置目录自动复制到新 ID 下。
+* 安装 AppStream 元数据到 `/usr/share/metainfo/`，并修正许可证、项目 URL、图标、
+  分类、截图和版本说明；软件中心现在能显示完整条目。
+* `we-ctl` 安装到 `/usr/bin`（依赖 `python3`）；新增 `wallpaper-hub(1)`、
+  `we-native(1)`、`we-ctl(1)` man page。
+* Debian `Section` 改为 `graphics`；桌面分类改为 `Graphics;COSMIC;`；
+  `wallpaper-hub.service` 额外挂到 `plasma-workspace.target`。
+* 内核 systemd 服务读取可选的 `~/.config/wallpaper-hub/kernel.env`，方便为需要内置
+  shader/model 的场景设置 `WE_ASSETS_DIR`（不打包任何引擎资产）。
+* 四个源文件的 SPDX 头从 `GPL-3.0-only` 统一为项目实际的 MIT 许可；`LICENSE`、
+  Cargo、`packaging/copyright` 与 AppStream 现在一致。
+* 设置页显示实际库根目录，并新增「打开壁纸目录」按钮。
+
+### Changed — 跨工坊引用
+
+* 跨工坊贴图不再只查 Steam 工坊目录：优先使用场景包内自带的副本（WE 通常会把素材
+  复制进包），包内没有再依次查同级目录、`WPHUB_LIBRARY_DIRS`、库根状态文件、
+  `~/Pictures/Wallpapers`、旧的 `~/Templates` 和 Steam 工坊目录。
+
+### Added — 缺失依赖提示
+
+* 下载 A 完成后扫描 `scene.pkg`，只把**包内确实没有**的跨工坊引用列出来：
+  下载页在 A 的最近任务下方缩进显示 `└─ 工坊依赖 B`（下载 / 暂不），A 的属性页
+  也始终提供下载入口。不会自动下载，也不会订阅这些作品。
+* 依赖下载允许没有可播放内容的素材包，但保留符号链接、脚本、可执行文件和大小上限等
+  全部安全检查；B 完成后若 A 正在播放，会自动重新应用 A 让跨件素材生效。
+
+### Fixed — 渲染日志
+
+* 自包含的场景不再对包内已有的跨工坊素材误报「依赖缺失」；确实无法静态解码的
+  视频贴图（`.tex` 内嵌 MP4）现在会明确标注，而不是笼统说成缺少工坊作品。
+
+### Fixed — 场景对象被 `cropoffset` 补偿推走（沙发/扶手/台灯）
+
+* 桌面版原始 scene-graph（`WE_CHAIN_MODE=trs`，默认）已经按 `origin`/`size`/`scale`
+  把对象摆好；旧的 `cropoffset` 绘制位移 `crop_y×scale×2` 再叠上去，会把裁剪对象
+  整体推走。实测 `2887537617`：`B灯台` 下沉 402 px（台灯/电话整块消失）、
+  `B沙发` 下沉 229 px（靠背/左扶手/肘垫落到人物身后，左手和举杯的右手肘悬空）。
+  现在 TRS 路径默认**不再叠**这条位移（puppet 网格即使在 `WE_CROP=1` 下也不叠，
+  `WE_CROP_MESH=0` 回旧）；旧兼容路径 `WE_CHAIN_MODE=old` 仍保留这条补偿。
+  `WE_CROP=1` 可强制开做 A/B。修后与官方 Windows 帧、旧兼容路径逐区一致
+  （`B沙发` 顶 274 vs 官方 259；`B灯台` 451 vs 旧路径 451）。
+
+### Fixed — 角色水波重影/撕裂
+
+* 骨骼（puppet）网格层上的 `waterwaves` 默认改为 **amp0**（位移项归零），头发、
+  纱衣、泳裤带只跟骨骼动画走。原 `shape` 档固定轮廓、但颜色仍从位移后的 uv
+  采样，细线旁会出现平行的浅色“撕开”线（`3704273480` 用户圈图的发丝/纱衣边/
+  泳裤带）。实况帧统计：头发区时域标准差 4.26（shape）/8.14（live）→ 1.43，
+  泳裤带 1.49 → 0.72。平铺图像层仍是参考 `live`；`WE_WAVE_NPHASE=shape|live`
+  可回旧口径 A/B。
+
 ## [1.1.3] - 2026-12-13
 
 ### Changed — 合规
@@ -800,6 +862,12 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[1.1.4]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.3...v1.1.4
+[1.1.3]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.2...v1.1.3
+[1.1.2]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.1...v1.1.2
+[1.1.1]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.0...v1.1.1
+[1.1.0]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.0.3...v1.1.0
+[1.0.3]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v0.4.5...v1.0.0

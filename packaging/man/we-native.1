@@ -1,0 +1,96 @@
+.TH WE-NATIVE 1 "2026-12-13" "wallpaper-hub 1.1.4" "User Commands"
+.SH NAME
+we-native \- native Wayland layer-shell wallpaper kernel
+.SH SYNOPSIS
+.B we-native
+.B \-\-serve
+.I socket
+.RB [ \-\-stats ]
+.br
+.B we-native
+.B \-\-scene
+.I dir
+.br
+.B we-native
+.B \-\-image
+.I file
+.RB [ \-\-seconds
+.IR N ]
+.br
+.B we-native
+.B \-\-video
+.I file
+.RB [ \-\-video\-max
+.IR WxH ]
+.br
+.B we-native
+.B \-\-list\-outputs
+.br
+.B we-native
+.B \-\-globals
+.SH DESCRIPTION
+.B we-native
+puts one surface per output on the
+.BR zwlr_layer_shell_v1
+background layer and renders the selected wallpaper there. It parses Wallpaper
+Engine scene packages itself through
+.IR we-scene-render ;
+no Wine, Electron or WebView is involved.
+.PP
+In service mode it accepts one-line JSON commands on a Unix socket. The UI
+starts and stops this service automatically; direct invocation is useful for
+scripting and diagnostics.
+.SH OPTIONS
+.TP
+.B \-\-serve \fIsocket\fR
+Run as a service and accept control-plane commands on \fIsocket\fR. The UI uses
+.IR $XDG_RUNTIME_DIR/we-native.sock .
+.TP
+.B \-\-scene \fIdir\fR
+Play one scene wallpaper directory.
+.TP
+.B \-\-image \fIfile\fR
+Display one image.
+.TP
+.B \-\-video \fIfile\fR
+Play one video through ffmpeg.
+.TP
+.B \-\-video\-max \fIWxH\fR
+Cap the video decode size.
+.TP
+.B \-\-seconds \fIN\fR
+Stop after \fIN\fR seconds (image mode).
+.TP
+.B \-\-list\-outputs
+List outputs and exit.
+.TP
+.B \-\-globals
+List compositor globals and exit.
+.TP
+.B \-\-stats
+Print CPU and memory usage every five seconds in service mode.
+.TP
+.B \-\-version, \-\-help
+Print version or help and exit.
+.SH ENVIRONMENT
+.TP
+.B WPHUB_LIBRARY_DIRS
+Colon-separated wallpaper library roots. Overrides the state file written by the
+UI.
+.TP
+.B WE_ASSETS_DIR
+Optional external asset directory for scenes that reference built-in shaders or
+models.
+.TP
+.B XDG_RUNTIME_DIR
+Location of the control socket.
+.TP
+.B XDG_DATA_HOME
+Application data directory (default
+.IR ~/.local/share/wallpaper-hub ).
+.SH SEE ALSO
+.BR wallpaper-hub (1),
+.BR we-ctl (1),
+.BR systemctl (1)
+.PP
+Project home page: https://github.com/Sunrise-Valley/wallpaper-hub

@@ -15,10 +15,10 @@
 //!
 //! ## 数据来源（app 写的，内核**只读**，一个字都不往里写）
 //!
-//! * `~/.local/share/wallpaper-hub/prop_overrides.json` —— `{ "<壁纸id>": { "<属性名>": 值 } }`
+//! * `$XDG_DATA_HOME/wallpaper-hub/prop_overrides.json` —— `{ "<壁纸id>": { "<属性名>": 值 } }`
 //!
-//! * `~/.local/share/wallpaper-hub/scene_fps.json` —— `{ "<壁纸id>": fps }`
-//! 路径与界面侧 `shell/src/app.rs` 的 `data_dir` **同一条规则**（`$HOME/.local/share/wallpaper-hub`），
+//! * `$XDG_DATA_HOME/wallpaper-hub/scene_fps.json` —— `{ "<壁纸id>": fps }`
+//! 路径与界面侧 `app.rs` 的 `data_dir` **同一条规则**（默认 `$HOME/.local/share/wallpaper-hub`），
 //! 键与界面侧 `local.rs` 的 id 同一条规则（**壁纸内容目录名**，见 [`scene_id_from_path`]）。
 //!
 //! ## 三条硬规矩
@@ -68,10 +68,9 @@ pub fn restore_enabled() -> bool {
 
 // ── 存档位置 ──────────────────────────────────────────────────────────────────
 
-/// app 数据目录：`$HOME/.local/share/wallpaper-hub`（与界面侧 `data_dir` 同一条规则）。
+/// app 数据目录：`$XDG_DATA_HOME/wallpaper-hub`（默认 `$HOME/.local/share/wallpaper-hub`）。
 pub fn data_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".local/share/wallpaper-hub")
+    crate::paths::data_dir()
 }
 
 pub fn props_path_in(dir: &Path) -> PathBuf {

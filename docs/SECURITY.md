@@ -44,6 +44,11 @@ a scene/video/image that passes validation is still executed/parsed by the rende
 - Promo images require HTTPS, block loopback/private/link-local destinations, disable
   redirects, and have per-wallpaper count and cache-size limits.
 - Download metadata calls have timeouts; free disk space is checked before download.
+- Cross-item dependencies are never downloaded automatically. The downloader scans a
+  newly imported package and only offers missing references in the Downloads page and
+  the wallpaper's property page; the user decides. Dependency downloads allow asset
+  packs without playable content but keep the same structural validation, and are
+  never subscribed or added to the Steam account.
 - The Steam refresh token is written atomically with mode `0600` and is never sent
   anywhere except Steam. Logout removes the local token.
 - The kernel control plane is a local Unix socket under `XDG_RUNTIME_DIR`.

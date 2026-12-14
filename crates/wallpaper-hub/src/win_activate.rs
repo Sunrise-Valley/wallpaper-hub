@@ -304,7 +304,7 @@ pub fn dump_toplevels() -> Result<(), String> {
 }
 
 /// 本程序的 app_id（toplevel 的 app_id 也是它）。
-pub const APP_ID: &str = "io.github.wallpaperhub.WallpaperHub";
+pub const APP_ID: &str = crate::paths::APP_ID;
 
 /// 后台线程版本：失败只打日志。
 pub fn activate_in_background(app_id: &'static str) {

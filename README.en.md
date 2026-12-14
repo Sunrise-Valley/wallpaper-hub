@@ -30,7 +30,7 @@ WebView.**
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub main window: installed wallpapers with details and properties">
 </p>
 
-**Version:** 1.1.3 ·
+**Version:** 1.1.4 ·
 [Website](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -73,12 +73,12 @@ Pick the package for your distribution (**not interchangeable**), from
 
 | System | Package | Dependencies |
 |---|---|---|
-| Debian 13 | `wallpaper-hub_1.1.3_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
-| Kubuntu 24.04 | `wallpaper-hub_1.1.3_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
-| Debian forky/sid (COSMIC test environment) | `wallpaper-hub_1.1.3_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
+| Debian 13 | `wallpaper-hub_1.1.4_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
+| Kubuntu 24.04 | `wallpaper-hub_1.1.4_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
+| Debian forky/sid (COSMIC test environment) | `wallpaper-hub_1.1.4_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.3_amd64_debian13.deb
+sudo apt install ./wallpaper-hub_1.1.4_amd64_debian13.deb
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
@@ -88,11 +88,13 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
 
 ## Quick start
 
-- The library defaults to `~/Templates` (one wallpaper per subdirectory); override with
-  `WPHUB_LIBRARY_DIRS` (colon-separated).
+- The library defaults to `~/Pictures/Wallpapers` (following the system Pictures
+  directory; one wallpaper per subdirectory). An existing `~/Templates` is kept as a
+  secondary root; override everything with `WPHUB_LIBRARY_DIRS` (colon-separated).
 - UI pages: Wallpapers / Workshop / Downloads / Settings; workshop results can be
   downloaded directly into the library.
-- CLI: `scripts/we-ctl apply-scene <id|path>`, `pause`, `status`.
+- CLI: `we-ctl apply-scene <id|path>`, `pause`, `status` (the source tree ships it
+  as `scripts/we-ctl`).
 - Closing the main window keeps the app in the tray; the kernel stops only on
   tray → Quit.
 - Downloads accept scene / video / image only. `application` / `web`, scripts, archives,
@@ -136,7 +138,15 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
   per-output occlusion sleep are not implemented yet.
 - Some scenes reference built-in shaders/models. None are bundled and no installation
   directory is read automatically; set `WE_ASSETS_DIR` to a directory you are allowed
-  to use if needed.
+  to use if needed. When running through the systemd service, put
+  `WE_ASSETS_DIR=...` in `~/.config/wallpaper-hub/kernel.env` (the unit reads this
+  optional file); when running `we-native` from a terminal, export it normally.
+- Workshop scenes normally bundle materials they reference from other items inside
+  `scene.pkg`; if something is genuinely missing, the Downloads page and the
+  wallpaper's property page offer a download shortcut for the referenced item. Nothing
+  is downloaded automatically and no items are subscribed.
+- Video textures (`.tex` with an embedded MP4) are not statically decoded yet, so the
+  corresponding layers may be missing.
 - `effects/shimmer` is still skipped (implicit vec4/vec3 truncation in its shader).
 - Downloads perform structural validation only, not antivirus scanning; see
   [Security](docs/SECURITY.md) for the threat model.

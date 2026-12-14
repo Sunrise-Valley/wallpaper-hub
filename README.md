@@ -26,7 +26,7 @@
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub 主界面：已安装壁纸、右侧详情与属性面板">
 </p>
 
-**版本：** 1.1.3 ·
+**版本：** 1.1.4 ·
 [官网](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -68,12 +68,12 @@ GNOME 不实现 `wlr-layer-shell`；Ubuntu 26.04 还是 Wayland-only，已经没
 
 | 系统 | 包 | 依赖 |
 |---|---|---|
-| Debian 13 | `wallpaper-hub_1.1.3_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
-| Kubuntu 24.04 | `wallpaper-hub_1.1.3_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
-| Debian forky/sid（COSMIC 测试环境） | `wallpaper-hub_1.1.3_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
+| Debian 13 | `wallpaper-hub_1.1.4_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
+| Kubuntu 24.04 | `wallpaper-hub_1.1.4_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
+| Debian forky/sid（COSMIC 测试环境） | `wallpaper-hub_1.1.4_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.3_amd64_debian13.deb
+sudo apt install ./wallpaper-hub_1.1.4_amd64_debian13.deb
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
@@ -83,10 +83,11 @@ systemctl --user enable --now wallpaper-hub.service
 
 ## 快速使用
 
-- 壁纸库默认 `~/Templates`（每个子目录一条壁纸）；用 `WPHUB_LIBRARY_DIRS`
-  覆盖（冒号分隔）。
+- 壁纸库默认 `~/Pictures/Wallpapers`（遵循系统图片目录；每个子目录一条壁纸）；
+  旧的 `~/Templates` 若存在会作为次级目录继续扫描。用 `WPHUB_LIBRARY_DIRS` 覆盖。
 - 界面：壁纸 / 创意工坊 / 下载 / 设置；工坊结果可直接下载到壁纸库。
-- 命令行：`scripts/we-ctl apply-scene <id|路径>`、`pause`、`status`。
+- 命令行：`we-ctl apply-scene <id|路径>`、`pause`、`status`（源码树里是
+  `scripts/we-ctl`）。
 - 关闭主窗口后应用留在托盘；托盘「退出」才会停止内核。
 - 下载只接受 scene / video / image；`application` / `web`、脚本、压缩包、符号链接
   和可执行文件会在导入前被拒绝。
@@ -122,7 +123,13 @@ systemctl --user enable --now wallpaper-hub.service
 - 多显示器：图片壁纸会铺到所有输出；scene / video 目前只在第一个输出渲染，
   多输出同步、逐输出壁纸和逐输出遮挡休眠尚未实现。
 - 部分场景会引用引擎内置 shader / model。项目不打包这些资产，也不会自动读取某个
-  安装目录；需要时用 `WE_ASSETS_DIR` 指向你有权使用的目录。
+  安装目录；需要时用 `WE_ASSETS_DIR` 指向你有权使用的目录。通过 systemd 服务运行时，
+  把 `WE_ASSETS_DIR=...` 写进 `~/.config/wallpaper-hub/kernel.env`（unit 会读取这个
+  可选文件）；从终端直接运行 `we-native` 时 export 即可。
+- 工坊场景通常已把引用到的其它作品素材打包在 `scene.pkg` 内；如果确实缺少，
+  下载页和属性页会给出被引用作品的下载入口，由你决定是否下载；不会自动下载，
+  也不会订阅这些作品。
+- `.tex` 内嵌 MP4 的视频贴图暂不支持静态解码，相关图层可能缺失。
 - `effects/shimmer` 仍会被跳过（shader 的 vec4/vec3 隐式截断）。
 - 下载只做结构校验，不含杀毒引擎；详细威胁模型见 [安全](docs/SECURITY.md)。
 

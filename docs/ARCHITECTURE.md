@@ -108,7 +108,7 @@ verifying a build without the GUI:
 
 ```sh
 we-ctl status
-we-ctl apply-scene ~/Templates/<id>      # a bare <id> works too: same library-root lookup
+we-ctl apply-scene ~/Pictures/Wallpapers/<id>   # a bare <id> works too: same library-root lookup
 we-ctl set-prop MyColor="1 0 0"
 we-ctl set fps=30
 ```
@@ -277,16 +277,20 @@ because the kernel cannot depend on cosmic-config):
 
 | Source | Default |
 |---|---|
-| local library roots | `~/Templates` |
+| local library roots | `~/Pictures/Wallpapers` (`${XDG_PICTURES_DIR:-$HOME/Pictures}/Wallpapers`); an existing `~/Templates` is kept as a legacy secondary root |
 | Steam workshop content (**optional**) | `~/.local/share/Steam/steamapps/workshop/content/431960`, plus `.steam/steam` and the Flatpak path, plus every `"path"` in `libraryfolders.vdf` — only those that exist |
 
 A root contains one directory per wallpaper (`<root>/<id>/` with `project.json` +
 `scene.pkg`, or `<root>/<any name>/` — the display name comes from `project.json`). A root
 that is itself a project also counts as one wallpaper. Roots are resolved as:
 `WPHUB_LIBRARY_DIRS` (env, colon-separated) → the UI's `library_dirs` config list →
-`~/.local/share/wallpaper-hub/library_dirs` → `~/Templates`. The UI writes that state file
-(UI roots *and* the optional Steam roots) and the kernel re-reads it on every `apply`, so
-changing the roots never needs a kernel restart.
+`$XDG_DATA_HOME/wallpaper-hub/library_dirs` → the default roots. The UI writes that state
+file (UI roots *and* the optional Steam roots) and the kernel re-reads it on every `apply`,
+so changing the roots never needs a kernel restart.
+
+The `library_dirs` file from older versions usually starts with `~/Templates`; on first
+read the new default is prepended and the old root kept as a secondary entry, so upgrading
+does not make existing wallpapers disappear. Downloads always target the first user root.
 
 `apply` therefore accepts three things: an absolute directory, a file, or a bare
 **wallpaper id** (= directory name). If the path does not exist the kernel retries by id
@@ -299,11 +303,15 @@ Steam tree. The same fallback is applied to `~/.cache/wallpaper-hub/last-applied
 
 | Path | Owner | Contents |
 |---|---|---|
-| `~/.config/cosmic/…/wallpaper-hub/v1/` | UI | settings, per-scene fps table, per-wallpaper colour and property overrides |
-| `~/.cache/wallpaper-hub/` | UI | workshop metadata cache, promo image cache, thumbnails |
-| `~/.cache/wallpaper-hub/last-applied` | kernel | the single "restore this after restart" record |
-| `~/.local/share/wallpaper-hub/library_dirs` | UI writes, kernel reads | the effective library roots, one per line |
+| `$XDG_CONFIG_HOME/cosmic/io.github.sunrise_valley.WallpaperHub/v1/` | UI | settings, per-scene fps table, per-wallpaper colour and property overrides |
+| `$XDG_CACHE_HOME/wallpaper-hub/` (default `~/.cache/wallpaper-hub/`) | UI | workshop metadata cache, promo image cache, thumbnails |
+| `$XDG_CACHE_HOME/wallpaper-hub/last-applied` | kernel | the single "restore this after restart" record |
+| `$XDG_DATA_HOME/wallpaper-hub/library_dirs` (default `~/.local/share/wallpaper-hub/library_dirs`) | UI writes, kernel reads | the effective library roots, one per line |
 | `$XDG_RUNTIME_DIR/we-native.sock` | kernel | control socket |
+
+On upgrade, known files from the old hardcoded `~/.local/share/wallpaper-hub` directory
+(and the old cosmic config ID) are copied into the XDG locations when `XDG_DATA_HOME` /
+the new app ID are in use; existing files are never overwritten.
 
 Nothing is written into a Steam library, and no Steam account data is touched. Library
 directories are opened read-only.

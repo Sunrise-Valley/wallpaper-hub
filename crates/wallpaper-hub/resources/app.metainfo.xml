@@ -1,20 +1,61 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.wallpaperhub.WallpaperHub</id>
+  <id>io.github.sunrise_valley.WallpaperHub</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>GPL-3.0-only</project_license>
+  <project_license>MIT</project_license>
   <name>Wallpaper Hub</name>
-  <summary>Wallpaper Engine style wallpaper manager for COSMIC</summary>
-  <icon type="remote" width="64" height="64" scale="1">
-    https://github.com/local/wallpaper-hub/raw/main/resources/icons/hicolor/scalable/apps/icon.svg
-  </icon>
-  <url type="vcs-browser">https://github.com/local/wallpaper-hub</url>
-  <launchable type="desktop-id">io.github.wallpaperhub.WallpaperHub.desktop</launchable>
+  <summary>Native Wallpaper Engine scene wallpapers for Wayland</summary>
+  <developer id="io.github.sunrise_valley">
+    <name>Sunrise Valley</name>
+  </developer>
+  <description>
+    <p>
+      Wallpaper Hub plays Wallpaper Engine scene wallpapers natively on Wayland.
+      It parses scene.pkg, renders the scene with its own EGL/GLES renderer and
+      places it on the wlr-layer-shell background layer, one surface per output.
+    </p>
+    <p>
+      The project ships a native layer-shell kernel and a COSMIC front-end for
+      browsing, applying and tuning wallpapers. No Wine, Electron, WebView or CEF
+      is involved.
+    </p>
+    <ul>
+      <li>Native PKGV/TEX/scene.json/MDLV parsers and a GLES scene renderer</li>
+      <li>Puppet animation, effect chains, masks, linked layers and text objects</li>
+      <li>Video and image wallpapers through ffmpeg, with optional VAAPI zero-copy</li>
+      <li>Steam Workshop download using the user's own account, without SteamCMD</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.sunrise_valley.WallpaperHub.desktop</launchable>
+  <url type="homepage">https://sunrise-valley.github.io/wallpaper-hub/</url>
+  <url type="bugtracker">https://github.com/Sunrise-Valley/wallpaper-hub/issues</url>
+  <url type="vcs-browser">https://github.com/Sunrise-Valley/wallpaper-hub</url>
+  <url type="contribute">https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/CONTRIBUTING.md</url>
+  <icon type="remote" width="256" height="256">https://raw.githubusercontent.com/Sunrise-Valley/wallpaper-hub/main/crates/wallpaper-hub/resources/icons/hicolor/scalable/apps/icon.svg</icon>
+  <categories>
+    <category>Graphics</category>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>Wallpaper</keyword>
+    <keyword>Wallpaper Engine</keyword>
+    <keyword>Wayland</keyword>
+    <keyword>COSMIC</keyword>
+    <keyword>Scene</keyword>
+  </keywords>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Manage installed wallpapers and their properties</caption>
+      <image type="source">https://raw.githubusercontent.com/Sunrise-Valley/wallpaper-hub/main/docs/assets/hub-ui.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="1.1.4" date="2026-12-14">
+      <url type="details">https://github.com/Sunrise-Valley/wallpaper-hub/releases/tag/v1.1.4</url>
+    </release>
+  </releases>
   <provides>
     <id>com.system76.CosmicApplication</id>
-    <binaries>
-      <binary>wallpaper-hub</binary>
-    </binaries>
   </provides>
   <requires>
     <display_length compare="ge">360</display_length>
@@ -24,12 +65,5 @@
     <control>pointing</control>
     <control>touch</control>
   </supports>
-  <categories>
-    <category>COSMIC</category>
-  </categories>
-  <keywords>
-    <keyword>COSMIC</keyword>
-  </keywords>
-  <content_rating type="oars-1.1" />
+  <content_rating type="oars-1.1"/>
 </component>
-

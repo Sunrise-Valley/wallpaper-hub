@@ -1,0 +1,58 @@
+.TH WE-CTL 1 "2026-12-13" "wallpaper-hub 1.1.4" "User Commands"
+.SH NAME
+we-ctl \- control the native Wallpaper Hub kernel
+.SH SYNOPSIS
+.B we-ctl
+.RB [ \-\-socket
+.IR path ]
+.I command
+.RI [ arguments ]
+.SH DESCRIPTION
+.B we-ctl
+is a small client for the JSON control socket exposed by
+.BR we-native (1).
+It is useful for scripting, diagnostics and applying wallpapers without the
+graphical interface.
+.SH COMMANDS
+.TP
+.B status
+Print the kernel status.
+.TP
+.B apply\-scene \fIid|path\fR
+Apply a scene wallpaper; a bare workshop id is resolved through the library
+roots.
+.TP
+.B apply\-image \fIpath\fR
+Apply an image wallpaper.
+.TP
+.B apply\-video \fIpath\fR
+Apply a video wallpaper.
+.TP
+.B pause, resume, quit
+Pause, resume or stop the kernel.
+.TP
+.B mouse \fIx,y\fR
+Feed a normalized pointer position.
+.TP
+.B set \fIkey=value ...\fR
+Set runtime options such as \fBfps\fR, \fBscale\fR, \fBeffects\fR,
+\fBsleep\fR, \fBsound\fR and \fBfit\fR.
+.TP
+.B set\-prop \fIname=value ...\fR
+Set or clear per-wallpaper properties.
+.TP
+.B audio \fIon|off|sinks|sink=...\fR
+Control audio-reactive analysis.
+.TP
+.B dump \fIprefix\fR \fR[ count ]
+Write captured frames as PNG files.
+.SH ENVIRONMENT
+.TP
+.B XDG_RUNTIME_DIR
+The default socket is
+.IR $XDG_RUNTIME_DIR/we-native.sock .
+.SH SEE ALSO
+.BR wallpaper-hub (1),
+.BR we-native (1)
+.PP
+Project home page: https://github.com/Sunrise-Valley/wallpaper-hub

@@ -1,0 +1,57 @@
+.TH WALLPAPER-HUB 1 "2026-12-13" "wallpaper-hub 1.1.4" "User Commands"
+.SH NAME
+wallpaper-hub \- COSMIC front-end for the native Wallpaper Engine scene kernel
+.SH SYNOPSIS
+.B wallpaper-hub
+.RI [ options ]
+.SH DESCRIPTION
+.B wallpaper-hub
+is the graphical front-end for the native Wayland wallpaper kernel
+.BR we-native (1).
+It lists local wallpapers, browses the Steam Workshop, manages downloads and
+edits per-wallpaper properties over the kernel's Unix control socket.
+.PP
+The application is normally started as a systemd user service. Closing the main
+window keeps it in the tray; quitting from the tray stops the kernel as well.
+.SH OPTIONS
+.TP
+.B \-\-page \fIname\fR
+Open a page directly: \fIwallpapers\fR, \fIworkshop\fR, \fIdownloads\fR or
+\fIsettings\fR.
+.TP
+.B \-\-apply\-first
+Apply the first wallpaper in the local library after start-up.
+.TP
+.B \-\-win\-w \fIN\fR, \-\-win\-h \fIN\fR
+Initial window size in logical pixels.
+.TP
+.B \-\-mini
+Open the mini properties panel instead of the main window.
+.TP
+.B \-\-version
+Print the version and exit.
+.TP
+.B \-\-help
+Print a short help text and exit.
+.SH FILES
+.TP
+.I ${XDG_CONFIG_HOME:-~/.config}/cosmic/io.github.sunrise_valley.WallpaperHub/
+Settings and per-wallpaper overrides.
+.TP
+.I ${XDG_DATA_HOME:-~/.local/share}/wallpaper-hub/
+Steam token, library-root state, presets and other application data.
+.TP
+.I ${XDG_PICTURES_DIR:-~/Pictures}/Wallpapers/
+Default wallpaper library. An existing
+.I ~/Templates
+directory is still scanned as a secondary library root.
+.TP
+.I ${XDG_CACHE_HOME:-~/.cache}/wallpaper-hub/
+Workshop metadata, promo-image cache and download quarantine.
+.SH SEE ALSO
+.BR we-native (1),
+.BR we-ctl (1),
+.BR systemctl (1),
+.BR systemd.unit (5)
+.PP
+Project home page: https://github.com/Sunrise-Valley/wallpaper-hub

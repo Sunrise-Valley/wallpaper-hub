@@ -6,8 +6,8 @@
 //!
 //! 1. `LoginBuilder::with_qr` 向 Steam 申请一个登录二维码；
 //! 2. 界面直接渲染 QR，用 Steam 手机 App（Steam Guard → 扫描二维码）确认；
-//! 3. 登录成功后只保存 **refresh token**（`~/.local/share/wallpaper-hub/steam_token.json`，
-//! 权限 0600），密码和 Steam Guard 从不经过本程序；
+//! 3. 登录成功后只保存 **refresh token**（`$XDG_DATA_HOME/wallpaper-hub/steam_token.json`，
+//! 默认 `~/.local/share/wallpaper-hub/steam_token.json`，权限 0600），密码和 Steam Guard 从不经过本程序；
 //! 4. 之后的下载用 token 登录 Steam 客户端协议，直接从 Steam CDN 拉取工坊内容。
 //!
 //! 下载先落在隔离目录，通过结构校验后才移进壁纸库。`application` / `web` 类型、
@@ -64,6 +64,13 @@ const DENY_EXTS: &[&str] = &[
     "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "cab",
 ];
 
+/// 下载类型：普通壁纸必须能直接播放；依赖作品允许是纯素材包（安全检查不变）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadKind {
+    Wallpaper,
+    Dependency,
+}
+
 /// 下载阶段（只用于界面显示）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -97,7 +104,12 @@ pub enum Event {
     LoginFailed { error: String },
     Phase { id: String, phase: Phase },
     Progress { id: String, bytes: u64, total: u64 },
-    Done { id: String, dir: PathBuf },
+    /// 完成。`deps` = 扫描出的**包内缺失**跨工坊引用，交给界面展示是否下载。
+    Done {
+        id: String,
+        dir: PathBuf,
+        deps: Vec<String>,
+    },
     Failed { id: String, error: String },
     Cancelled { id: String },
 }
@@ -241,10 +253,7 @@ pub fn cache_root() -> PathBuf {
 }
 
 fn token_path() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".local/share"));
-    base.join("wallpaper-hub").join("steam_token.json")
+    crate::paths::data_dir().join("steam_token.json")
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -416,7 +425,12 @@ pub fn cancel_download(id: &str) -> bool {
 ///
 /// 允许多个条目同时下载（上限 [`MAX_CONCURRENT_DOWNLOADS`]）：每个任务有独立的
 /// 取消标志和自己的隔离目录，一个很大的视频壁纸不会再堵住其它下载。
-pub fn start_download(id: String, target_root: PathBuf) -> Result<(), String> {
+/// `kind=Dependency` 只放宽“必须能直接播放”这一条，安全检查完全不变。
+pub fn start_download(
+    id: String,
+    target_root: PathBuf,
+    kind: DownloadKind,
+) -> Result<(), String> {
     if !valid_id(&id) {
         return Err(format!("工坊 id 不合法：{id:?}"));
     }
@@ -455,9 +469,13 @@ pub fn start_download(id: String, target_root: PathBuf) -> Result<(), String> {
             let _guard = JobGuard { id: id.clone() };
             let item_dir = cache.join(&id);
             let _ = fs::remove_dir_all(&item_dir);
-            match download_blocking(&id, &item_dir, &target_root, &tx, &cancel) {
-                Ok(dir) => {
-                    let _ = tx.send(Event::Done { id, dir });
+            match download_blocking(&id, &item_dir, &target_root, &tx, &cancel, kind) {
+                Ok(r) => {
+                    let _ = tx.send(Event::Done {
+                        id,
+                        dir: r.dir,
+                        deps: r.deps,
+                    });
                 }
                 Err(DownloadError::Cancelled) => {
                     let _ = fs::remove_dir_all(&item_dir);
@@ -490,13 +508,15 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 20 && id.chars().all(|c| c.is_ascii_digit())
 }
 
+/// 下载**单个**工坊条目，导入后扫描包内真正缺失的跨工坊引用（不自动下载）。
 fn download_blocking(
     id: &str,
     item_dir: &Path,
     target_root: &Path,
     tx: &UnboundedSender<Event>,
     cancel: &AtomicBool,
-) -> Result<PathBuf, DownloadError> {
+    kind: DownloadKind,
+) -> Result<DownloadResult, DownloadError> {
     let saved = load_token().ok_or_else(|| "还没登录 Steam：先扫码登录一次".to_string())?;
     let id_num: u64 = id.parse().map_err(|_| format!("工坊 id 不合法：{id:?}"))?;
     let rt = runtime()?;
@@ -683,7 +703,11 @@ fn download_blocking(
             id: id.to_string(),
             phase: Phase::Verifying,
         });
-        let report = validate_item(item_dir)?;
+        let report = if kind == DownloadKind::Wallpaper {
+            validate_item(item_dir)?
+        } else {
+            validate_item_impl(item_dir, false)?
+        };
         check_cancel(cancel)?;
         let _ = tx.send(Event::Phase {
             id: id.to_string(),
@@ -692,18 +716,27 @@ fn download_blocking(
         let target = import(id, item_dir, target_root)?;
         eprintln!(
             "[steam] 工坊 {id} 下载并校验完成（{}，{} 个文件 / {:.1} MB）→ {}",
-            report.kind.as_str(),
+            report.kind.map(|k| k.as_str()).unwrap_or("依赖素材"),
             report.files,
             report.bytes as f64 / (1024.0 * 1024.0),
             target.display()
         );
-        Ok(target)
+        // 只把**包内确实没有**的引用算作依赖；自包含的包这里恒为空。
+        // 不自动下载：界面把结果列给用户，由用户决定。
+        let deps = crate::wp::deps::missing_workshop_deps(&target, id);
+        Ok(DownloadResult { dir: target, deps })
     });
     // 取消/失败时 `block_on` 会立刻返回，但 steamroom 内部 `tokio::spawn` 出去的
     // 分块任务不会因为丢掉外层 future 自动停止 ⇒ 显式关掉整个运行时，把它们一起
     // 中止，免得它们继续往马上要被删掉的隔离目录里写。
     rt.shutdown_timeout(Duration::from_millis(0));
     result
+}
+
+/// 一次下载的结果：导入后的目录 + 扫描出的包内缺失依赖。
+struct DownloadResult {
+    dir: PathBuf,
+    deps: Vec<String>,
 }
 
 fn decompress_manifest(data: &[u8]) -> Result<Vec<u8>, String> {
@@ -782,7 +815,8 @@ fn validate_manifest_paths(manifest: &DepotManifest) -> Result<(), String> {
 /// 校验结果（只用于日志/界面）。
 #[derive(Debug, Clone)]
 pub struct Report {
-    pub kind: native::Kind,
+    /// 依赖作品可能只是素材包，没有独立的可播放内容 ⇒ `None`。
+    pub kind: Option<native::Kind>,
     pub files: usize,
     pub bytes: u64,
 }
@@ -790,6 +824,13 @@ pub struct Report {
 /// **导入闸门**：只允许自研内核支持的 scene / video / image 工程，
 /// 拒绝 application/web、符号链接、脚本和可执行文件。
 pub fn validate_item(dir: &Path) -> Result<Report, String> {
+    validate_item_impl(dir, true)
+}
+
+/// `require_playable=false` 用于**依赖作品**：它可能只是被引用的素材包，
+/// 没有自己的 scene.pkg / 视频 / 图片。安全检查（符号链接、可执行文件、大小上限）
+/// 一条都不能少，只是不再要求“能直接播放”。
+fn validate_item_impl(dir: &Path, require_playable: bool) -> Result<Report, String> {
     if !dir.is_dir() {
         return Err(format!("下载目录不存在：{}", dir.display()));
     }
@@ -797,16 +838,21 @@ pub fn validate_item(dir: &Path) -> Result<Report, String> {
     let text = crate::io_limits::read_string_limited(
         &project_path,
         crate::io_limits::PROJECT_JSON_MAX,
-    )
-    .ok_or_else(|| {
-        format!(
-            "缺少可读的 project.json（不存在、不是普通文件或超过 {} MB）：{}",
-            crate::io_limits::PROJECT_JSON_MAX / (1024 * 1024),
-            project_path.display()
-        )
-    })?;
-    let project: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("project.json 解析失败：{e}"))?;
+    );
+    let project: serde_json::Value = match text {
+        Some(text) => {
+            serde_json::from_str(&text).map_err(|e| format!("project.json 解析失败：{e}"))?
+        }
+        None if require_playable => {
+            return Err(format!(
+                "缺少可读的 project.json（不存在、不是普通文件或超过 {} MB）：{}",
+                crate::io_limits::PROJECT_JSON_MAX / (1024 * 1024),
+                project_path.display()
+            ));
+        }
+        // 依赖作品允许没有 project.json：后面仍会做完整的安全扫描。
+        None => serde_json::Value::Null,
+    };
     let declared = project
         .get("type")
         .and_then(|v| v.as_str())
@@ -818,24 +864,30 @@ pub fn validate_item(dir: &Path) -> Result<Report, String> {
             "拒绝导入 {declared} 类型壁纸：这类内容会携带可执行代码，而且本内核本来就不支持。"
         ));
     }
-    let (kind, _) = native::find_playable(dir).ok_or_else(|| {
-        "下载目录里没有可播放的 scene.pkg / 视频 / 图片，可能是损坏或不完整的工程。".to_string()
-    })?;
-    if !declared.is_empty() {
-        let expected = match declared.as_str() {
+    let kind = match native::find_playable(dir) {
+        Some((kind, _)) => Some(kind),
+        None if require_playable => {
+            return Err(
+                "下载目录里没有可播放的 scene.pkg / 视频 / 图片，可能是损坏或不完整的工程。"
+                    .to_string(),
+            );
+        }
+        None => None,
+    };
+    if let (Some(expected), Some(actual)) = (
+        match declared.as_str() {
             "scene" => Some(native::Kind::Scene),
             "video" => Some(native::Kind::Video),
             "image" => Some(native::Kind::Image),
             _ => None,
-        };
-        if let Some(expected) = expected
-            && expected != kind
-        {
-            return Err(format!(
-                "project.json 声明 {declared}，实际内容是 {}，拒绝导入。",
-                kind.as_str()
-            ));
-        }
+        },
+        kind,
+    ) && expected != actual
+    {
+        return Err(format!(
+            "project.json 声明 {declared}，实际内容是 {}，拒绝导入。",
+            actual.as_str()
+        ));
     }
 
     let mut files = 0usize;
@@ -1099,7 +1151,7 @@ mod tests {
         let d = tmpdir("scene");
         scene_item(&d, "scene");
         let r = validate_item(&d).unwrap();
-        assert_eq!(r.kind, native::Kind::Scene);
+        assert_eq!(r.kind, Some(native::Kind::Scene));
         assert_eq!(r.files, 2);
         fs::remove_dir_all(d).ok();
     }
@@ -1113,6 +1165,39 @@ mod tests {
             assert!(err.contains("拒绝导入"), "{err}");
             fs::remove_dir_all(d).ok();
         }
+    }
+
+    /// 依赖作品可能只是素材包：没有可播放内容也要允许导入（安全检查不能少）。
+    #[test]
+    fn dependency_validation_allows_asset_packs_without_playable_content() {
+        let d = tmpdir("depasset");
+        fs::write(
+            d.join("project.json"),
+            r#"{"title":"asset","type":"scene"}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(d.join("materials")).unwrap();
+        fs::write(d.join("materials/cloud.tex"), b"TEXV0005").unwrap();
+        assert!(
+            validate_item(&d).is_err(),
+            "顶层壁纸仍然必须能直接播放"
+        );
+        let r = validate_item_impl(&d, false).unwrap();
+        assert_eq!(r.kind, None, "素材包没有可播放类型");
+        assert_eq!(r.files, 2);
+        fs::remove_dir_all(d).ok();
+    }
+
+    /// 依赖模式也不能放过脚本/可执行文件。
+    #[test]
+    fn dependency_validation_still_rejects_scripts() {
+        let d = tmpdir("depscript");
+        fs::write(d.join("project.json"), r#"{"title":"asset"}"#).unwrap();
+        fs::create_dir_all(d.join("scripts")).unwrap();
+        fs::write(d.join("scripts/x.py"), b"print(1)").unwrap();
+        let err = validate_item_impl(&d, false).unwrap_err();
+        assert!(err.contains("可执行/脚本"), "{err}");
+        fs::remove_dir_all(d).ok();
     }
 
     #[test]
@@ -1239,7 +1324,8 @@ mod tests {
         let id = std::env::var("WPHUB_TEST_DOWNLOAD_ID")
             .unwrap_or_else(|_| "3662790108".to_string());
         let root = std::env::temp_dir().join("wphub-cancel-test-lib");
-        start_download(id.clone(), root.clone()).expect("start download");
+        start_download(id.clone(), root.clone(), DownloadKind::Wallpaper)
+            .expect("start download");
 
         let got_progress = rt
             .block_on(async {
@@ -1317,7 +1403,8 @@ mod tests {
         ];
         let root = std::env::temp_dir().join("wphub-two-download-test-lib");
         for id in &ids {
-            start_download(id.clone(), root.clone()).expect("start download");
+            start_download(id.clone(), root.clone(), DownloadKind::Wallpaper)
+            .expect("start download");
         }
         assert_eq!(JOBS.lock().unwrap().len(), 2, "两个任务必须同时在跑");
 
