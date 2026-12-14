@@ -71,8 +71,8 @@
 - 样本场景离线渲染通过，跨件误报 0。
 - **未完成**：KDE/其他桌面重登自启动验证（P2 第 9 项）；MP4 视频贴图（P2 第 10 项）；
   依赖下载/暂不/重试真机验收（P2 第 6 项）；重场景帧率（P2 第 11 项）。
-- 发布状态：tag `v1.1.4`、三套包与站点更新已包含在本次发布；GitHub Release 资产需
-  在 GitHub 上创建并上传（本地 `gh` 未登录）。
+- 发布状态：tag `v1.1.4`、三套包、GitHub Release（三套 deb 资产已上传）与官网更新
+  均已完成：https://github.com/Sunrise-Valley/wallpaper-hub/releases/tag/v1.1.4
 
 ## 复核记录（2026-12-14，麻匪两图）
 
