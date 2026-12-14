@@ -4,7 +4,7 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.1.5] - 2026-12-14
 
 ### Added — `.tex` 内嵌 MP4 视频贴图
 
@@ -21,6 +21,12 @@
   ≥40 的场景自动融合连续位移特效链（`WE_FUSE_SHIFT=0` 可单独关）。
   实测 `3704273480` 2560×1440 整帧 GPU 34.8 → 15.7 ms，实机 17.6–19.6 → 稳定
   24.1 fps（144 Hz 遮挡桌面整数刷新档）；普通场景保持原样。
+
+### Changed — 文档
+
+* README 中英文补充 `systemctl --user enable` 同时为 `graphical-session.target`
+  （COSMIC / wlroots）与 `plasma-workspace.target`（KDE Plasma 5.27 / 6）创建
+  自启动链接的说明；`.tex` 内嵌 MP4 视频贴图已从已知限制移入功能列表。
 
 ## [1.1.4] - 2026-12-14
 
@@ -880,6 +886,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[1.1.5]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.1...v1.1.2

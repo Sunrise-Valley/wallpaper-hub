@@ -2,7 +2,7 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
-## 已完成（v1.1.4 及后续未发布改动）
+## 已完成（包含在 v1.1.5）
 
 - 壁纸默认库改为 `~/Pictures/Wallpapers`；旧 `~/Templates` 作为次级根；设置页显示实际
   路径并带「打开壁纸目录」。
@@ -88,6 +88,11 @@
 - 测试：`we-scene` 45、`we-scene-render` 338、`we-native` 108、`wallpaper-hub` 237
   （4 ignored）通过；新增 C 解码代码已用 Debian 13（libav 61）与 Ubuntu 24.04
   （libav 60）头文件 `gcc -fsyntax-only` 核对。
+- **发布 v1.1.5（2026-12-14）**：三套 deb 构建并复核通过（Debian 13 `8ec2b908…`、
+  Kubuntu 24.04 `fecb084f…`、Debian forky-cosmic `75797a7e…`；均为 `1.1.5`、含
+  视频贴图/重场景自适应代码、`Section: graphics`、`Depends` 含 `python3`、AppStream
+  与 desktop 校验通过）；校验和见 `dist/SHA256SUMS-1.1.5`，发布说明见
+  `dist/release-notes-1.1.5.md`；`site/` 版本与下载链接已更新到 1.1.5。
 - **P2 第 6 项（依赖交互）**：隔离环境（独立 `HOME`/`XDG_RUNTIME_DIR`/
   `WPHUB_LIBRARY_DIRS`，合成 `scene.pkg`，`--no-promo`、`--no-auto-apply`）实机截图
   验收（`scratch/diag/dep-ux/shots/`，未入库）：
