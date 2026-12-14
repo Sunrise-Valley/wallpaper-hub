@@ -404,6 +404,10 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
             <p>Scene, video and image wallpapers. <code>application</code> and <code>web</code> wallpapers are rejected before import; there is no embedded browser or Wine.</p>
           </details>
           <details>
+            <summary>Where do wallpapers live?</summary>
+            <p>By default the library scans <code>~/Pictures/Wallpapers</code> (or <code>$XDG_PICTURES_DIR/Wallpapers</code> when set); an existing <code>~/Templates</code> directory is still scanned as a secondary root. App data is stored in <code>${XDG_DATA_HOME:-~/.local/share}/wallpaper-hub</code>.</p>
+          </details>
+          <details>
             <summary>Does it work on GNOME or Ubuntu?</summary>
             <p>The hub UI runs, but GNOME's Mutter does not implement <code>wlr-layer-shell</code>, so it cannot place the wallpaper layer. Use KDE Plasma, a wlroots compositor, or COSMIC.</p>
           </details>

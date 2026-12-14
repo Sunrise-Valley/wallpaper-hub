@@ -402,6 +402,10 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
             <p>scene、video 和 image。<code>application</code> 和 <code>web</code> 壁纸会在导入前被拒绝；没有内置浏览器或 Wine。</p>
           </details>
           <details>
+            <summary>壁纸放在哪个目录？</summary>
+            <p>默认扫描 <code>~/Pictures/Wallpapers</code>（设置 <code>XDG_PICTURES_DIR</code> 时为其下的 <code>Wallpapers</code>）；已有的 <code>~/Templates</code> 仍作为次级目录扫描。应用数据存放在 <code>${XDG_DATA_HOME:-~/.local/share}/wallpaper-hub</code>。</p>
+          </details>
+          <details>
             <summary>GNOME 或 Ubuntu 能用吗？</summary>
             <p>Hub 界面可以运行，但 GNOME 的 Mutter 不实现 <code>wlr-layer-shell</code>，无法放置壁纸层。请使用 KDE Plasma、wlroots 合成器或 COSMIC。</p>
           </details>
