@@ -4,6 +4,24 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added — `.tex` 内嵌 MP4 视频贴图
+
+* `Payload::Mp4` 贴图（如 `3704273480` 的 footagecrate 鸟类）现在按场景时钟逐帧
+  软件解码（`c/av_decode.c` 的 `wv_vtex_*`：内存 AVIO + libavformat/libavcodec +
+  YUV/NV12/RGB→RGBA；后台线程按需解码，渲染线程 `glTexSubImage2D` 上传），同名贴图
+  被多个图层引用时共享同一解码器。`WE_VIDEO_TEX=0` 可回退为跳过该层。
+
+### Changed — 重场景性能
+
+* 静态层缓存（`WE_PERF_STATIC_CACHE`）默认开启；本地 26 个场景静态帧对比逐字节一致。
+* 新增重场景自适应（`WE_PERF_AUTO`，默认开）：效果趟数 ≥60 的复杂场景自动启用逐层/
+  逐趟内容包围盒剪裁（视频贴图层不参与剪裁与静态冻结）；对象数 ≥25 或声明特效趟
+  ≥40 的场景自动融合连续位移特效链（`WE_FUSE_SHIFT=0` 可单独关）。
+  实测 `3704273480` 2560×1440 整帧 GPU 34.8 → 15.7 ms，实机 17.6–19.6 → 稳定
+  24.1 fps（144 Hz 遮挡桌面整数刷新档）；普通场景保持原样。
+
 ## [1.1.4] - 2026-12-14
 
 ### Changed — 路径与安装

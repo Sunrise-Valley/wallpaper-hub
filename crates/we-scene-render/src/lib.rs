@@ -25,6 +25,7 @@ pub mod mdl;
 pub mod shader;
 pub mod text;
 pub mod video;
+mod videotex;
 
 pub mod audio;
 pub mod particles;
@@ -619,6 +620,34 @@ fn perf_scissor_on() -> bool {
 fn perf_scissor_pp_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| env_flag("WE_PERF_SCISSOR_PP", false))
+}
+
+/// `WE_PERF_AUTO`（**默认开**，`=0` 关）+ 效果趟数阈值：重场景自动启用
+/// 内容包围盒剪裁（`WE_PERF_SCISSOR` + `WE_PERF_SCISSOR_PP` 同一套保守包围盒）。
+/// 为什么自动：大型场景 60+ 趟、链 RT 常达 2–9 MP，透明像素也逐趟全价着色；
+/// 剪掉"链 RT 里内容盒之外恒为 0 的区域"在本地 26 个场景上除 288 的 81 个像素
+/// （max 23/255，来自移动层）外与基线一致，而 370 的 GPU 趟耗时从 31 ms 降到 20 ms。
+/// 小场景默认不剪，避免为了微小收益引入额外状态切换/依赖。
+const AUTO_PERF_MIN_PASSES: usize = 60;
+
+fn perf_auto_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| flag_default_on("WE_PERF_AUTO"))
+}
+
+/// 重场景的构建前估算（场景对象数 / 声明的特效趟覆盖数）：用于决定是否融合位移链。
+/// 本地库里 5 个 60+ 趟重场景都满足（对象 26–58 或声明趟 44–77）；普通场景远低于阈值。
+const AUTO_PERF_MIN_OBJECTS: usize = 25;
+const AUTO_PERF_MIN_EFFECT_PASSES: usize = 40;
+
+/// 三态布尔开关：`Ok` 明确开/关，未设置 ⇒ `None`。
+fn env_switch_opt(name: &str) -> Option<bool> {
+    std::env::var(name).ok().map(|v| {
+        !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "off" | "no"
+        )
+    })
 }
 
 /// 逐趟剪裁的**固定余量**（像素，默认 32）：盖住探针格量化 + 一帧内的亚像素漂移。
@@ -3350,7 +3379,7 @@ pub enum FrameCommit {
 /// frame; if it moves, the whole cache is dropped and every pass is drawn again.
 fn perf_static_cache_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| env_flag("WE_PERF_STATIC_CACHE", false))
+    *ON.get_or_init(|| flag_default_on("WE_PERF_STATIC_CACHE"))
 }
 
 /// Bookkeeping for `WE_PERF_STATIC_CACHE`.
@@ -3424,6 +3453,8 @@ impl SceneRenderer {
                 && !self.attach_passes.iter().any(|a| a.pass_idx == i)
                 && !p.units.iter().any(|(_, s)| match s {
                     Src::Rt(k) => Some(*k) == self.cbm_copy_rt,
+                    // 视频贴图逐帧变化：读它的趟不能冻结缓存
+                    Src::Tex(k) => self.video_texs.contains_key(k),
                     _ => false,
                 });
         }
@@ -3542,10 +3573,12 @@ impl SceneRenderer {
         }
         let n_frozen = frozen.iter().filter(|f| **f).count();
         let n_skip = skip.iter().filter(|s| **s).count();
-        eprintln!(
-            "[static-cache] WE_PERF_STATIC_CACHE: {} RTs frozen / {} of {} passes skipped per frame ({} RTs total)",
-            n_frozen, n_skip, npass, nrt
-        );
+        if n_frozen > 0 {
+            eprintln!(
+                "[static-cache] WE_PERF_STATIC_CACHE: {} RTs frozen / {} of {} passes skipped per frame ({} RTs total)",
+                n_frozen, n_skip, npass, nrt
+            );
+        }
         if n_skip == 0 {
             return None;
         }
@@ -4067,6 +4100,10 @@ pub struct SceneRenderer {
     rt_index: HashMap<String, usize>,
     /// 上传好的图片/资源贴图：(贴图, 宽, 高)
     texs: Vec<(glow::Texture, u32, u32)>,
+    /// `.tex` 内嵌 MP4 视频贴图：贴图下标 → 后台逐帧解码器（见 [`videotex`]）
+    video_texs: HashMap<usize, videotex::VideoTexture>,
+    /// 同名视频贴图去重：`(贴图名, repeat, fx_flip)` → 贴图下标
+    video_tex_cache: HashMap<(String, bool, bool), usize>,
     /// **文字层换色的配方**（`WE_SETPROP_FAST=1` 才填，默认空表 ⇒ 与旧行为逐字节相同）：
     /// 对象 id → (贴图下标, 宽, 高, 只留 alpha 的掩膜)。
     /// 为什么只留 alpha：`text::rasterize` 写的是**直通 alpha**（`rgb = 字色`、`a = 覆盖率`），
@@ -4196,6 +4233,10 @@ pub struct SceneRenderer {
     rt_bbox: Vec<Option<[i32; 4]>>,
     /// 「底图趟下标 → 这一层拥有的链 RT」：开屏后逐个探一次内容包围盒。
     bbox_jobs: Vec<(usize, Vec<usize>)>,
+    /// 重场景自适应（`WE_PERF_AUTO`）：趟数达到阈值 ⇒ 自动启用内容包围盒剪裁。
+    auto_scissor: bool,
+    /// 是否启用位移特效链融合（`WE_FUSE_SHIFT` 显式覆盖；未设置时仅重场景默认开）。
+    use_fuse: bool,
     /// **逐趟**内容包围盒（`WE_PERF_SCISSOR_PP`；下标 = 趟号，`None` = 用所在 RT 的那个）。
     /// 在第 1 帧画完之后由 [`SceneRenderer::probe_pass_boxes`] 填一次；空 vec = 还没探过。
     pass_bbox: Vec<Option<[i32; 4]>>,
@@ -4781,6 +4822,25 @@ impl SceneRenderer {
             }
         }
 
+        // 重场景自适应（构建前估算，供位移链融合决定；真正的趟数阈值在 build 之后按下）
+        let declared_effect_passes: usize = scene
+            .objects
+            .iter()
+            .map(|o| {
+                o.effects
+                    .iter()
+                    .map(|e| e.passes.len().max(1))
+                    .sum::<usize>()
+            })
+            .sum();
+        let heavy_hint = perf_auto_on()
+            && (scene.objects.len() >= AUTO_PERF_MIN_OBJECTS
+                || declared_effect_passes >= AUTO_PERF_MIN_EFFECT_PASSES);
+        let fuse_env = env_switch_opt("WE_FUSE_SHIFT");
+        let use_fuse = fuse_env.unwrap_or(heavy_hint);
+        if use_fuse && fuse_env.is_none() {
+            eprintln!("[性能] 重场景自适应：启用位移特效链融合（WE_FUSE_SHIFT=0 关）");
+        }
         let mut r = SceneRenderer {
             white,
             gl,
@@ -4796,6 +4856,8 @@ impl SceneRenderer {
             cbm_copy_rt: None,
             rt_index: HashMap::new(),
             texs: Vec::new(),
+            video_texs: HashMap::new(),
+            video_tex_cache: HashMap::new(),
             text_recs: HashMap::new(),
             prop_text,
             passes: Vec::new(),
@@ -4811,6 +4873,8 @@ impl SceneRenderer {
             rt_report: Vec::new(),
             rt_bbox: Vec::new(),
             bbox_jobs: Vec::new(),
+            auto_scissor: false,
+            use_fuse,
             pass_bbox: Vec::new(),
             text_cache: HashMap::new(),
             text_scripts: Vec::new(),
@@ -5023,7 +5087,15 @@ impl SceneRenderer {
             }
         }
         // `WE_PERF_SCISSOR`：所有趟建完之后探一次"每层内容在链 RT 里占哪一块"。
-        // 默认关 ⇒ 一行都不跑（`bbox_jobs` 空）。
+        // 重场景（`WE_PERF_AUTO`，默认开）自动启用；其它情况默认关 ⇒ 一行都不跑。
+        r.auto_scissor =
+            perf_auto_on() && (r.passes.len() >= AUTO_PERF_MIN_PASSES || heavy_hint);
+        if r.auto_scissor {
+            eprintln!(
+                "[性能] 重场景自适应：{} 趟 ≥ {AUTO_PERF_MIN_PASSES} ⇒ 启用内容包围盒剪裁（WE_PERF_AUTO=0 关）",
+                r.passes.len()
+            );
+        }
         r.probe_content_boxes()?;
         r.static_cache = r.plan_static_cache();
         if r.particle_dt_smooth {
@@ -9639,7 +9711,10 @@ void main() {
                     && !(compose_layer && std::env::var("WE_COMPOSE").ok().as_deref() != Some("obj"))
             };
             // `WE_PERF_SCISSOR`：这一层的底图趟下标 + 它拥有的链 RT ⇒ 开屏后探内容包围盒。
-            if perf_scissor_on() {
+            // 视频贴图层的画面会随逐帧播放移动到初始包围盒外 ⇒ 不参与剪裁。
+            if (perf_scissor_on() || perf_auto_on())
+                && !matches!(base_src, Src::Tex(k) if self.video_texs.contains_key(&k))
+            {
                 self.bbox_jobs
                     .push((self.passes.len(), vec![comp, chain_a, chain_b]));
             }
@@ -11961,7 +12036,7 @@ void main() {
                         if !pass_scripts.is_empty() {
                             self.fx_scripts.push((self.passes.len(), pass_scripts));
                         }
-                    if fuse_on() {
+                    if self.use_fuse {
                         if std::env::var_os("WE_FUSE_DEBUG").is_some() {
                             eprintln!(
                                 "[fuse-dbg] 记模板 趟{} shader={} 烘焙{}个",
@@ -12017,7 +12092,7 @@ void main() {
                 // 这个特效跑完，链的输出继续往后传
             }
             // `WE_FUSE_SHIFT`：把这一段链里连续的纯位移趟折成一趟（默认关；关时这里不进）
-            if fuse_on() {
+            if self.use_fuse {
                 if let Err(e) = self.try_fuse_chain(obj.id, fuse_start, self.passes.len()) {
                     eprintln!("[fuse] 层{} 融合放弃：{e}", obj.id);
                 }
@@ -13558,8 +13633,15 @@ void main() {
                     self.texs.push(t);
                     return Some(Src::Tex(self.texs.len() - 1));
                 }
-            } else if std::env::var_os("WE_DEBUG_TEX").is_some() {
-                eprintln!("[贴图] assets 里的 {name}.tex 解不开");
+            } else {
+                let repeat =
+                    wrap_repeat(tex_flags_enabled(), we_scene::tex::repeat_wrap(&bytes));
+                if let Some(i) = self.load_video_tex(name, &bytes, repeat, self.fx_slot_flip) {
+                    return Some(Src::Tex(i));
+                }
+                if std::env::var_os("WE_DEBUG_TEX").is_some() {
+                    eprintln!("[贴图] assets 里的 {name}.tex 解不开");
+                }
             }
         }
         None
@@ -13643,6 +13725,69 @@ void main() {
         None
     }
 
+    /// `.tex` 内嵌 MP4 视频贴图：解码首帧建 GL 贴图，后续帧由后台线程按场景时刻推进。
+    fn load_video_tex(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        repeat: bool,
+        fx_flip: bool,
+    ) -> Option<usize> {
+        let key = (name.to_string(), repeat, fx_flip);
+        if let Some(&i) = self.video_tex_cache.get(&key) {
+            return Some(i);
+        }
+        if std::env::var("WE_VIDEO_TEX").ok().as_deref() == Some("0") {
+            return None;
+        }
+        // 每个视频贴图 = 一路后台解码线程 + 两帧 RGBA 缓冲：给数量封顶，
+        // 防止损坏/恶意场景用大量小 MP4 耗尽线程与内存。
+        if self.video_texs.len() >= 8 {
+            eprintln!("[视频贴图] {name}: 数量已达上限 8，跳过");
+            return None;
+        }
+        let mp4 = match we_scene::tex::decode(bytes) {
+            Ok(we_scene::tex::Decoded::Container(we_scene::tex::Payload::Mp4, data)) => data,
+            _ => return None,
+        };
+        let (vt, mut first) = match videotex::VideoTexture::open(mp4, !fx_flip) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[视频贴图] {name}: {e}");
+                return None;
+            }
+        };
+        if fx_flip {
+            if let Some(mut img) = image::RgbaImage::from_raw(vt.width, vt.height, first) {
+                image::imageops::flip_vertical_in_place(&mut img);
+                first = img.into_raw();
+            } else {
+                eprintln!("[视频贴图] {name}: 首帧尺寸不符");
+                return None;
+            }
+        }
+        let (tw, th) = (vt.width, vt.height);
+        match self.gl.make_texture_wrapped(&first, tw, th, repeat) {
+            Ok(t) => {
+                self.texs.push(t);
+                let idx = self.texs.len() - 1;
+                let frames = vt.frames;
+                let fps = vt.fps;
+                let dur = vt.duration;
+                self.video_texs.insert(idx, vt);
+                self.video_tex_cache.insert(key, idx);
+                eprintln!(
+                    "[视频贴图] {name}: {tw}x{th} {fps:.2} fps / {frames} 帧 / {dur:.2}s（逐帧解码）"
+                );
+                Some(idx)
+            }
+            Err(e) => {
+                eprintln!("[视频贴图] {name}: 创建 GL 贴图失败：{e}");
+                None
+            }
+        }
+    }
+
     fn upload_pkg_tex(
         &mut self,
         pkg: &we_scene::pkg::Pkg,
@@ -13687,6 +13832,12 @@ void main() {
                         self.texs.push(t);
                         return Some(self.texs.len() - 1);
                     }
+                }
+                // 静态解码拿不到（容器载荷是 MP4 视频贴图）⇒ 逐帧视频贴图路径
+                let repeat =
+                    wrap_repeat(tex_flags_enabled(), we_scene::tex::repeat_wrap(bytes));
+                if let Some(i) = self.load_video_tex(name, bytes, repeat, self.fx_slot_flip) {
+                    return Some(i);
                 }
             }
         }
@@ -14662,8 +14813,22 @@ void main() {
     /// （链 RT 只在开屏时由 `create_rt` 清零，之后每帧只被这些 scissored 趟写）。
     /// padding = `max(2 个探针格, 8% 短边) + 96px`：覆盖网格摆动（puppet sway）与
     /// 特效的采样半径（本场景最大 light-ray 步长 44 texel）。`WE_PERF_SCISSOR_PAD` 可调。
+    /// 本渲染器是否启用内容包围盒剪裁（显式 `WE_PERF_SCISSOR=1` 或重场景自适应）。
+    fn scissor_on(&self) -> bool {
+        perf_scissor_on() || self.auto_scissor
+    }
+
+    /// 逐趟包围盒（`SCISSOR_PP`）是否启用：重场景自动开（`WE_PERF_SCISSOR_PP=0` 可单独关）。
+    fn scissor_pp_on(&self) -> bool {
+        if self.auto_scissor {
+            flag_default_on("WE_PERF_SCISSOR_PP")
+        } else {
+            perf_scissor_pp_on()
+        }
+    }
+
     fn probe_content_boxes(&mut self) -> Result<(), String> {
-        if !perf_scissor_on() || self.bbox_jobs.is_empty() {
+        if !self.scissor_on() || self.bbox_jobs.is_empty() {
             return Ok(());
         }
         const P: u32 = 64;
@@ -14843,7 +15008,7 @@ void main() {
     /// `WE_PERF_SCISSOR_PP_PAD`（默认 32 px）+ 1 个探针格：盖住量化误差与帧间漂移。
     /// 链趟的结果再与**整层**包围盒求交 ⇒ 逐趟盒永远 ⊆ 今天已经在用的那个盒。
     fn probe_pass_boxes(&mut self) -> Result<(), String> {
-        if !perf_scissor_on() || !perf_scissor_pp_on() || self.bbox_jobs.is_empty() {
+        if !self.scissor_on() || !self.scissor_pp_on() || self.bbox_jobs.is_empty() {
             return Ok(());
         }
         let mut chain: Vec<usize> = Vec::new();
@@ -15521,6 +15686,29 @@ void main() {
         }
     }
 
+    /// 推进 `.tex` 内嵌 MP4 视频贴图：按场景时刻选帧，有新帧时上传到对应 GL 贴图。
+    /// 离线固定步长模式等到目标帧解出（保证 `--t`/`--frames` 可复现），实时模式不阻塞。
+    fn update_video_textures(&mut self, now: f32) {
+        if self.video_texs.is_empty() {
+            return;
+        }
+        let wait = self.fixed_dt.is_some();
+        let mut idxs: Vec<usize> = self.video_texs.keys().copied().collect();
+        idxs.sort_unstable();
+        for idx in idxs {
+            let Some(mut vt) = self.video_texs.remove(&idx) else {
+                continue;
+            };
+            if let Some(&(tex, tw, th)) = self.texs.get(idx) {
+                let target = vt.frame_index(now);
+                if let Err(e) = vt.update(&self.gl, tex, tw, th, target, wait) {
+                    eprintln!("[视频贴图] 上传失败：{e}");
+                }
+            }
+            self.video_texs.insert(idx, vt);
+        }
+    }
+
     /// 跑完整条趟链：清屏 → 逐趟 → 粒子。**不含**回读、**不含** swap。
     fn draw_frame(&mut self) -> Result<(), String> {
         // the commit thread takes the EGL context for the duration of
@@ -15904,6 +16092,8 @@ void main() {
             Some(d) => self.time + d,
             None => self.time_base + self.t0.elapsed().as_secs_f32(),
         };
+        // 内嵌 MP4 视频贴图：按本帧场景时刻推进/上传（在趟循环之前）
+        self.update_video_textures(now);
         let dt = (now - self.time).clamp(0.0, 0.25); // 墙钟步长（卡帧时夹住，别一步跳太远）
         // 粒子**低通步长**：墙钟帧间隔会抖（实测 24fps 档 42–50ms），直接用会
         // 让雾每帧推进量忽大忽小（"走两步再缓一步"）。这里把长帧多出的时间摊到
@@ -16680,7 +16870,7 @@ void main() {
             // `WE_PERF_SCISSOR`：把这一趟剪到目标 RT 的内容包围盒。**必须在清屏之后**
             // （scissor 也剪 `glClear`）；关着时 `rt_bbox` 全 `None` ⇒ 一次 `disable`
             // （GL 默认就是关的，所以默认路径等价于不碰）。
-            if perf_scissor_on() {
+            if self.scissor_on() {
                 let bb = self
                     .pass_bbox
                     .get(pi)
@@ -16980,7 +17170,7 @@ void main() {
         // ── `WE_PERF_SCISSOR_PP`：第 1 帧画完之后探一次「每一趟自己写到哪」 ──────────
         // 必须在这里（而不是建树时）：特效趟读的是别的 RT，建树时它们还是全 0。
         // 只在前 2 帧内做一次，之后 `pass_bbox` 非空 ⇒ 一个判断就跳过（零稳态开销）。
-        if perf_scissor_pp_on() && self.pass_bbox.is_empty() && self.frames >= 1 {
+        if self.scissor_pp_on() && self.pass_bbox.is_empty() && self.frames >= 1 {
             self.probe_pass_boxes()?;
         }
 
@@ -20016,22 +20206,13 @@ pub(crate) fn flag_default_on(name: &str) -> bool {
 }
 
 // ────────────────────────── WE_FUSE_SHIFT ──────────────────────────
-// 把同一层里**连续一段纯位移特效趟**折成一趟（默认关）。语义 = 路径展开
+// 把同一层里**连续一段纯位移特效趟**折成一趟。语义 = 路径展开
 // （`fuse.rs` 顶部的推导）：n 趟是**嵌套** `u := c_i(u)`，不是位移相加；`mix` 趟
 // （shake 的 MASK 分支）把路径一分为二，最后 `sum_k w_k * base(coord_k)`。
 // 为什么值得：实测这条 12 趟链（层 1016）在 2200x3094 上是 0.102 ms/兆像素/趟的
 // 纯填充/带宽代价，且与采样数无关 ⇒ 9 趟 e3..e11 折成 1 趟约省 5 ms/帧。
-// 默认关：关着时 `fuse_tpl` 恒空、`try_fuse_chain` 一次都不调用 ⇒ 趟表、RT 分配、
-// shader 编译与改动前**逐字节相同**（护栏基线）。
-fn fuse_on() -> bool {
-    match std::env::var("WE_FUSE_SHIFT") {
-        Ok(v) => !matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "" | "0" | "false" | "off" | "no"
-        ),
-        Err(_) => false,
-    }
-}
+// 开关：`WE_FUSE_SHIFT` 显式 1/0 强制开/关；未设置时由重场景自适应（`WE_PERF_AUTO`，
+// 默认开）按场景对象数/特效趟估算启用——普通场景保持不融合，逐像素不变。
 
 /// 一个特效趟的融合模板（只在 `WE_FUSE_SHIFT` 打开时记）。
 #[derive(Clone)]

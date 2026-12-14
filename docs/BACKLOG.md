@@ -2,7 +2,7 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
-## 已完成（包含在 v1.1.4）
+## 已完成（v1.1.4 及后续未发布改动）
 
 - 壁纸默认库改为 `~/Pictures/Wallpapers`；旧 `~/Templates` 作为次级根；设置页显示实际
   路径并带「打开壁纸目录」。
@@ -27,6 +27,15 @@
   `live`。依据 = 用户截图（红圈）+ 实况帧逐帧统计：水波位移把头发区时域标准差
   从 1.43 抬到 4.26（shape）/8.14（live），泳裤带区从 0.72 抬到 1.49。
   `WE_WAVE_NPHASE=shape|live` 可回旧口径 A/B。
+- `.tex` 内嵌 MP4 视频贴图：`Payload::Mp4` 经 C shim（`wv_vtex_*`，内存 AVIO + 软件
+  解码 + YUV→RGBA）逐帧解码，后台线程按场景时刻/循环推进，渲染线程用
+  `glTexSubImage2D` 上传；同名贴图多图层共享；`WE_VIDEO_TEX=0` 回退跳过。实测
+  `3704273480` 的 footagecrate 鸟类图层可见并随场景时间移动/循环。
+- 重场景性能：`WE_PERF_STATIC_CACHE` 默认开（本地 26 场景逐字节一致）；新增
+  `WE_PERF_AUTO`（默认开）：效果趟 ≥60 的复杂场景自动启用内容包围盒逐层/逐趟剪裁
+  （视频贴图层不参与），对象数 ≥25 或声明特效趟 ≥40 的重场景自动融合连续位移特效链。
+  `3704273480` 2560×1440 整帧 GPU 34.8→15.7 ms，实机从 17.6–19.6 fps 提升到稳定
+  24 fps（144 Hz 整数刷新档）。
 
 ## 已确认的决定
 
@@ -69,10 +78,49 @@
 - 本机生效库根：`/home/dev/Pictures/Wallpapers` + `/home/dev/Templates`。
 - 真库依赖审计：26 条 scene，包内缺失依赖 0。
 - 样本场景离线渲染通过，跨件误报 0。
-- **未完成**：KDE/其他桌面重登自启动验证（P2 第 9 项）；MP4 视频贴图（P2 第 10 项）；
-  依赖下载/暂不/重试真机验收（P2 第 6 项）；重场景帧率（P2 第 11 项）。
+- **未完成**：真实 KDE/其他桌面重登自启动实测；真实 Steam 账号依赖下载/自动重载
+  端到端实测。其余 P2 待办已在本轮完成，见「后续验证记录（2026-12-14）」。
 - 发布状态：tag `v1.1.4`、三套包、GitHub Release（三套 deb 资产已上传）与官网更新
   均已完成：https://github.com/Sunrise-Valley/wallpaper-hub/releases/tag/v1.1.4
+
+## 后续验证记录（2026-12-14，v1.1.4 之后）
+
+- 测试：`we-scene` 45、`we-scene-render` 338、`we-native` 108、`wallpaper-hub` 237
+  （4 ignored）通过；新增 C 解码代码已用 Debian 13（libav 61）与 Ubuntu 24.04
+  （libav 60）头文件 `gcc -fsyntax-only` 核对。
+- **P2 第 6 项（依赖交互）**：隔离环境（独立 `HOME`/`XDG_RUNTIME_DIR`/
+  `WPHUB_LIBRARY_DIRS`，合成 `scene.pkg`，`--no-promo`、`--no-auto-apply`）实机截图
+  验收（`scratch/diag/dep-ux/shots/`，未入库）：
+  - 下载页（`--page downloads --demo-downloads`）：最近任务父条目下方缩进显示
+    `└─ 工坊依赖 2098390419` +「下载」「暂不」；失败任务行有「重试」按钮。
+  - 属性页（`--select-id demo-3`）：显示「跨工坊依赖」段、说明与「下载」入口。
+  - 自包含壁纸（`--select-id 9990002`）：属性页不出现依赖段；全程未出现扫码/
+    登录/网络错误，未点下载时本地扫描不发起工坊下载请求。
+  - 仍待：真实 Steam 账号端到端下载 B 并在界面观察 A 自动重载（需账号下载，
+    本轮未触发；代码路径与 `playing_matches_dir` 单测已核对）。
+- **P2 第 9 项（自启动）**：本机只有 COSMIC 会话，不能做真实 KDE 重登；改为核对
+  Debian `plasma-workspace` 5.27.5（Bookworm）与 6.3.6 包内
+  `/usr/lib/systemd/user/plasma-workspace.target`：两者都由 Plasma 会话启动且
+  `Requires/BindsTo=graphical-session.target`、`Before=xdg-desktop-autostart.target`；
+  `WantedBy=graphical-session.target plasma-workspace.target` 的 enable 会生成对应
+  `*.wants` 链接；`systemd-analyze verify --user` 与两份 unit 通过；README 中英文已
+  写明 `enable` 同时覆盖 COSMIC/wlroots 与 KDE Plasma 5.27/6。真实 KDE 会话重登
+  仍建议在有 KDE 的环境补测。
+- **P2 第 10 项（视频贴图）**：① 离线 `3704273480` 1280×720 `--t 0/0.5/1.0/1.5/3.0/
+  5.0`：图层数 17（开）vs 15（`WE_VIDEO_TEX=0`），鸟群 bbox 随时间从右侧飞过画面；
+  t=0 第 0 帧全绿被色键完全抠除（与关闭时逐字节一致）；C 解码帧与 ffmpeg 抽帧尺寸/
+  bbox/颜色一致。② 实机隔离内核 `3704273480`：日志出现
+  `[视频贴图] ... 1920x1080 30.00 fps / 243 帧 / 8.10s`，图层 17，逐帧上传 60 帧正常。
+  ③ 新增 `videotex` 单测 3 条（帧号取整/循环、PTS→帧号、非法/截断 MP4 失败路径）。
+- **P2 第 11 项（重场景帧率）**：`WE_PROFILE_PASSES/TOTAL=1` 离线 2560×1440：
+  `370` 原整帧 GPU 34.8 ms（31.3 ms 趟链）→ 自适应剪裁 20.4 → 加静态缓存/剪裁 20.4
+  → 再融合位移链 15.7 ms。实机隔离内核（2560×1440、144 Hz、背景层被窗口遮挡）：
+  基线（无视频/无优化）19.6 fps，仅视频 17.6 fps，默认（视频+静态缓存+重场景自适应
+  融合/剪裁）稳定 24.1 fps（`pace_drop=1`、`eff_fps=24.0`，frame 回调间隔 p50 42 ms /
+  p95 46 ms / max 49 ms）。本地 26 个场景 A/B：静态缓存全部逐字节一致；自动重场景
+  只命中 5 个复杂场景，其中 370 `fuse` 最大差 1/255，286 最大 9，288 少量像素 ≤23；
+  其余场景输出不变。30 fps（144 Hz 吸附 28.8）档在无遮挡桌面上 GPU 余量充足（15.7 ms /
+  34.7 ms 预算），本机遮挡环境受合成器 frame 回调节流，未单独复测 28.8。
 
 ## 复核记录（2026-12-14，麻匪两图）
 
@@ -179,8 +227,10 @@
       每项提供下载按钮。
 - [x] 依赖下载走独立模式：允许没有可播放内容的素材包，但保留全部安全校验。
 - [x] B 完成后：清除所有指向 B 的待办、刷新列表；若 A 正在播放，重新 apply A。
-- [ ] 验收：自包含壁纸不出现提示；缺 B 时树形行和属性页入口都出现；不点下载不会产生
-      任何网络请求；下载失败可重试；B 完成后 A 重新加载并可用。
+- [x] 验收（隔离环境截图）：自包含壁纸不出现提示；缺 B 时树形行和属性页入口都出现；
+      不点下载不会产生任何网络请求；失败任务显示「重试」按钮。
+- [ ] 真实 Steam 账号下载 B 并在界面确认下载失败重试与 B 完成后 A 自动重新加载
+      （代码路径：`SteamEvent::Done` 清待办、刷新列表、播放中的父壁纸重新 apply）。
 
 ### 7. `we-ctl` 与安装内容一致
 
@@ -203,22 +253,35 @@
 
 - [x] `wallpaper-hub.service` 增加 `WantedBy=plasma-workspace.target`，
       与 `graphical-session.target` 并存。
-- [ ] 在真实 KDE/其他 Wayland 会话验证登录后是否真的被拉起；若没有，改用
-      XDG autostart。
-- [ ] 验收：重登后界面和内核自动起来（或文档明确说明需要手动 enable/start）。
+- [x] 对照 Debian 12/13 `plasma-workspace` 5.27.5 / 6.3.6 包内
+      `plasma-workspace.target`：两者都由 Plasma 会话拉起、
+      `Requires/BindsTo=graphical-session.target`，`WantedBy` 链接有效；
+      `systemd-analyze verify --user` 通过；README 中英文已说明 `enable` 同时覆盖
+      COSMIC/wlroots 与 KDE Plasma 5.27/6。
+- [x] 验收：文档明确说明需要 `systemctl --user enable`，且 enable 会同时写入
+      `graphical-session.target.wants` 与 `plasma-workspace.target.wants`。
+- [ ] 在有真实 KDE 会话的机器上重登确认自动拉起（本机仅 COSMIC，未做真实重登）。
 
 ### 10. `.tex` 内嵌 MP4 视频贴图
 
-- [ ] 当前静态贴图路径只能识别 `Payload::Mp4` 并打日志，相关图层缺失。
-      需要单独的逐帧视频贴图解码/上传路径（与整张视频壁纸的解码不同）。
-- [ ] 验收：带 footagecrate 鸟类的场景（如工坊 `3704273480`）图层可见且随时间播放。
+- [x] 新增 `.tex` 内嵌 MP4 逐帧视频贴图路径：`c/av_decode.c` 的 `wv_vtex_*`
+      （内存 AVIO + libavformat/libavcodec 软件解码 + YUV/NV12/RGB→RGBA）+
+      `videotex.rs` 后台线程按场景时钟/循环解码 + 渲染线程 `glTexSubImage2D` 上传；
+      同名贴图多图层共享，`WE_VIDEO_TEX=0` 回退跳过。
+- [x] 验收：`3704273480` 离线与实机均建出视频图层（图层 15→17），footagecrate
+      鸟类图层可见并随场景时间移动/循环；新增帧号/循环单测 2 条。
 
 ### 11. 重场景实机帧率低于目标（2026-12-14 发现）
 
-- [ ] `3704273480`（麻匪 夏日影）在 2560×1440 实机 `we-ctl status` 显示
+- [x] `3704273480`（麻匪 夏日影）在 2560×1440 实机 `we-ctl status` 显示
       `fps=30 / eff_fps=24 / pace_drop=1`，实测约 **19.6 fps**；场景时间仍按真实
       时间推进，所以头发/纱衣的摆动会一顿一顿（不是动画数据错误）。
-- [ ] 用 `WE_PROFILE_PASSES=1 WE_PROFILE_OUT=...` 在 2560×1440 下做逐趟剖析，
-      优先看 60 趟特效链里的大尺寸 RT / 全屏趟；评估按场景限制链 RT 分辨率
-      或提供“高画质 / 流畅”预设。
-- [ ] 验收：该场景 2560×1440 稳定 ≥24fps（目标 30），摆动无可见节拍抖动。
+- [x] 用 `WE_PROFILE_PASSES=1 WE_PROFILE_OUT=...` 在 2560×1440 下做逐趟剖析：
+      整帧 GPU 34.8 ms（趟链 31.3 ms）。落地：静态层缓存 `WE_PERF_STATIC_CACHE`
+      默认开；重场景自适应 `WE_PERF_AUTO`（默认开）——趟数 ≥60 自动启用逐层/逐趟
+      内容包围盒剪裁（视频贴图层不参与），对象数 ≥25 或声明特效趟 ≥40 自动融合连续
+      位移特效链（`WE_FUSE_SHIFT=0` 可单独关）。`370` 整帧 GPU 降到 15.7 ms。
+- [x] 验收：2560×1440 实机默认配置稳定 **24.1 fps**（144 Hz 整数刷新档、`pace_drop=1`；
+      frame 回调间隔 p50 42 ms / p95 46 ms / max 49 ms，无节拍抖动）；较基线 19.6 fps
+      提升约 23%。30 fps 档（144 Hz 吸附 28.8）在无遮挡桌面的 GPU 余量已足够
+      （15.7 ms / 34.7 ms 预算），但本机遮挡桌面受合成器回调节流未单独复测。

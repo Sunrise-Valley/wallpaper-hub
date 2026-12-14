@@ -48,6 +48,24 @@ double wv_fps(WvDecoder *d);
 int wv_hw(WvDecoder *d);        /* 1 = 真走的 VAAPI 硬解 */
 const char *wv_hw_err(WvDecoder *d);  /* 没走成硬解的原因（空串 = 没出错） */
 
+/* ── `.tex` 内嵌 MP4 视频贴图：内存里的 MP4 → RGBA 帧（软件解码） ──────────
+ * 与上面视频壁纸的 0 拷贝路无关：贴图需要 CPU 侧 RGBA 供逐帧 glTexSubImage2D。
+ * 输入字节由调用方持有到 wv_vtex_close 之后（用自定义 AVIO 从内存读，不落盘）。 */
+typedef struct WvVideoTex WvVideoTex;
+
+/* 解析内存里的 MP4；失败返回 NULL 并写 err */
+WvVideoTex *wv_vtex_open(const unsigned char *data, int len, char *err, int errlen);
+void wv_vtex_close(WvVideoTex *v);
+/* 流信息；成功返回 0。frames 来自容器 nb_frames，缺省按 duration×fps 估算 */
+int wv_vtex_info(WvVideoTex *v, int *width, int *height, double *fps, int *frames,
+                 double *duration);
+/* 解下一帧 RGBA（调用方分配 width*height*4 缓冲）；到末尾自动回绕到开头。
+ * 返回 1 = 拿到一帧，<0 = 出错；pts_time 单位秒（未知时写 -1） */
+int wv_vtex_next(WvVideoTex *v, unsigned char *rgba_out, double *pts_time,
+                 char *err, int errlen);
+/* 跳到 time_sec 附近（不晚于该时刻的关键帧）；返回 0 = 成功 */
+int wv_vtex_seek(WvVideoTex *v, double time_sec, char *err, int errlen);
+
 #ifdef __cplusplus
 }
 #endif

@@ -78,6 +78,10 @@ systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
 
+`enable` 会同时为 `graphical-session.target`（COSMIC / wlroots 会话）和
+`plasma-workspace.target`（KDE Plasma 5.27 / 6）创建自启动链接；登录后界面与内核
+会随会话启动（KDE 若没有自动启动，确认执行过上面的 `enable`）。
+
 其它发行版或需要改代码：按 [构建](docs/BUILDING.md) 编译，或在本机运行
 `packaging/build-deb.sh` 生成依赖匹配的包。
 
@@ -101,6 +105,8 @@ systemctl --user enable --now wallpaper-hub.service
 - **播放控制**：逐壁纸帧率（24–60）、时间倍率（0.25–3.0）、音量/静音；
   换壁纸不黑屏。
 - **视频/图片**：ffmpeg 解码，可选进程内 VAAPI 零拷贝；图片保持宽高比。
+- **视频贴图**：`.tex` 内嵌 MP4 按场景时钟逐帧解码并上传为动态贴图（`WE_VIDEO_TEX=0`
+  可关闭）。
 - **音频响应**：PipeWire/PulseAudio 16 段频谱。
 - **遮挡休眠**：全屏窗口/锁屏时停止渲染并暂停 ffmpeg，CPU 占用接近零。
 - **下载**：Steam 原生协议扫码登录，内容先落隔离目录，通过结构校验才入库；
@@ -129,7 +135,7 @@ systemctl --user enable --now wallpaper-hub.service
 - 工坊场景通常已把引用到的其它作品素材打包在 `scene.pkg` 内；如果确实缺少，
   下载页和属性页会给出被引用作品的下载入口，由你决定是否下载；不会自动下载，
   也不会订阅这些作品。
-- `.tex` 内嵌 MP4 的视频贴图暂不支持静态解码，相关图层可能缺失。
+- `.tex` 内嵌 MP4 的视频贴图使用软件逐帧解码，会额外占用一个后台解码线程和少量显存。
 - `effects/shimmer` 仍会被跳过（shader 的 vec4/vec3 隐式截断）。
 - 下载只做结构校验，不含杀毒引擎；详细威胁模型见 [安全](docs/SECURITY.md)。
 

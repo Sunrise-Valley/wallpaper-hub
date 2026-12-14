@@ -83,6 +83,11 @@ systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
 
+`enable` installs autostart links for both `graphical-session.target` (COSMIC /
+wlroots sessions) and `plasma-workspace.target` (KDE Plasma 5.27 / 6), so the UI and
+kernel start with the session at login (on KDE, make sure the `enable` command above
+has been run).
+
 For other distributions or local changes, see [Building](docs/BUILDING.md), or run
 `packaging/build-deb.sh` on the target system.
 
@@ -111,6 +116,8 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
   frame when switching wallpapers.
 - **Video/image**: ffmpeg decoding with optional in-process VAAPI zero-copy; images keep
   their aspect ratio.
+- **Video textures**: MP4 payloads embedded in `.tex` files decode frame by frame on the
+  scene clock and upload as dynamic textures (`WE_VIDEO_TEX=0` disables).
 - **Audio response**: 16-band PipeWire/PulseAudio spectrum.
 - **Occlusion sleep**: fullscreen windows/lock screen stop rendering and pause ffmpeg;
   CPU usage drops close to zero.
@@ -145,8 +152,8 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
   `scene.pkg`; if something is genuinely missing, the Downloads page and the
   wallpaper's property page offer a download shortcut for the referenced item. Nothing
   is downloaded automatically and no items are subscribed.
-- Video textures (`.tex` with an embedded MP4) are not statically decoded yet, so the
-  corresponding layers may be missing.
+- Embedded MP4 video textures use software per-frame decoding and cost one background
+  decode thread plus a small amount of GPU memory.
 - `effects/shimmer` is still skipped (implicit vec4/vec3 truncation in its shader).
 - Downloads perform structural validation only, not antivirus scanning; see
   [Security](docs/SECURITY.md) for the threat model.
