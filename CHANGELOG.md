@@ -4,6 +4,25 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.6] - 2026-12-14
+
+### Fixed — KDE Plasma 自启动
+
+* 修复 `wallpaper-hub.service` 与 `wallpaper-native-kernel.service` 在 KDE Plasma
+  登录时因 `After=graphical-session.target` 与 Plasma 的 `plasma-workspace.target`
+  形成 systemd ordering cycle、导致 `wallpaper-hub.service/start` 被启动事务删除而
+  不自动启动的问题。两个 unit 改为按桌面就绪标记排序
+  （`After=cosmic-session.target plasma-kwin_wayland.service`，hub 仍排在 kernel
+  之后），保留 `WantedBy=graphical-session.target plasma-workspace.target`。
+  在 Debian 13 + systemd 257 + `plasma-workspace 6.3.6` 容器中验证 `enable` 双链接、
+  `systemd-analyze --user verify` 与依赖拉起 target 均通过。
+
+### Added — 测试
+
+* 新增默认忽略的 Steam 依赖下载端到端测试
+  `wp::steam::tests::manual_dependency_download_e2e`（无效条目失败隔离、真实工坊
+  素材下载与落盘、缺失依赖扫描判据）。
+
 ## [1.1.5] - 2026-12-14
 
 ### Added — `.tex` 内嵌 MP4 视频贴图
@@ -886,6 +905,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[1.1.6]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.2...v1.1.3

@@ -93,6 +93,13 @@
   视频贴图/重场景自适应代码、`Section: graphics`、`Depends` 含 `python3`、AppStream
   与 desktop 校验通过）；校验和见 `dist/SHA256SUMS-1.1.5`，发布说明见
   `dist/release-notes-1.1.5.md`；`site/` 版本与下载链接已更新到 1.1.5。
+- **发布 v1.1.6（2026-12-14）**：修复 KDE Plasma ordering cycle 后重打三套 deb 并复核
+  通过（Debian 13 `e6c4afd2…`、Kubuntu 24.04 `31dbdb01…`、Debian forky-cosmic
+  `932fad37…`；均为 `1.1.6`，包内两个 unit 已移除 `After=graphical-session.target`，
+  `Depends`、AppStream 与 desktop 校验通过）；校验和见 `dist/SHA256SUMS-1.1.6`，
+  发布说明见 `dist/release-notes-1.1.6.md`；`site/` 版本与下载链接已更新到 1.1.6。
+  测试：`wallpaper-hub` 237 passed / 5 ignored（含新增
+  `manual_dependency_download_e2e`）、`we-native` 108 passed。
 - **P2 第 6 项（依赖交互）**：隔离环境（独立 `HOME`/`XDG_RUNTIME_DIR`/
   `WPHUB_LIBRARY_DIRS`，合成 `scene.pkg`，`--no-promo`、`--no-auto-apply`）实机截图
   验收（`scratch/diag/dep-ux/shots/`，未入库）：
