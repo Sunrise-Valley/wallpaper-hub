@@ -4,7 +4,16 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.1.7] - 2026-12-19
+
+### Added — `we-ctl` 多屏支持
+
+* `scripts/we-ctl` 补齐多屏控制：`apply-image` / `apply-video` / `apply-scene` /
+  `set` / `set-prop` / `mouse` 支持 `--output <屏幕>`（单屏）与 `--outputs A,B`
+  （多屏，逗号分隔；`all`/`*` = 所有屏幕），选项可放在命令任意位置；新增
+  `unassign [--output | --outputs]` 取消逐屏绑定并回到默认壁纸（省略目标 =
+  清除所有逐屏绑定）。`dump --output` 仍保持「抓取合成后输出帧」开关语义。
+  同步更新 `we-ctl(1)` 与 `we-native(1)` / `wallpaper-hub(1)` 版本信息。
 
 ### Added — KDE / wlroots 遮挡休眠
 
@@ -955,6 +964,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[1.1.7]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.3...v1.1.4

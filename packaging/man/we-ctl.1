@@ -1,10 +1,13 @@
-.TH WE-CTL 1 "2026-12-13" "wallpaper-hub 1.1.4" "User Commands"
+.TH WE-CTL 1 "2026-12-19" "wallpaper-hub 1.1.7" "User Commands"
 .SH NAME
 we-ctl \- control the native Wallpaper Hub kernel
 .SH SYNOPSIS
 .B we-ctl
 .RB [ \-\-socket
 .IR path ]
+.RB [ \-\-output
+.IR screen " | " \-\-outputs
+.IR A,B ]
 .I command
 .RI [ arguments ]
 .SH DESCRIPTION
@@ -20,32 +23,64 @@ Print the kernel status.
 .TP
 .B apply\-scene \fIid|path\fR
 Apply a scene wallpaper; a bare workshop id is resolved through the library
-roots.
+roots. Accepts \fB\-\-output\fR or \fB\-\-outputs\fR.
 .TP
 .B apply\-image \fIpath\fR
-Apply an image wallpaper.
+Apply an image wallpaper. Accepts \fB\-\-output\fR or \fB\-\-outputs\fR.
 .TP
 .B apply\-video \fIpath\fR
-Apply a video wallpaper.
+Apply a video wallpaper. Accepts \fB\-\-output\fR or \fB\-\-outputs\fR.
+.TP
+.B unassign
+Drop per-screen assignments so the selected outputs follow the default wallpaper
+again (or become idle when there is no default). Without \fB\-\-output\fR or
+\fB\-\-outputs\fR, clears every per-screen override.
 .TP
 .B pause, resume, quit
 Pause, resume or stop the kernel.
 .TP
 .B mouse \fIx,y\fR
-Feed a normalized pointer position.
+Feed a normalized pointer position. Accepts \fB\-\-output\fR or
+\fB\-\-outputs\fR.
 .TP
 .B set \fIkey=value ...\fR
 Set runtime options such as \fBfps\fR, \fBscale\fR, \fBeffects\fR,
-\fBsleep\fR, \fBsound\fR and \fBfit\fR.
+\fBsleep\fR, \fBsound\fR and \fBfit\fR. Accepts \fB\-\-output\fR or
+\fB\-\-outputs\fR.
 .TP
 .B set\-prop \fIname=value ...\fR
-Set or clear per-wallpaper properties.
+Set or clear per-wallpaper properties. Accepts \fB\-\-output\fR or
+\fB\-\-outputs\fR.
 .TP
 .B audio \fIon|off|sinks|sink=...\fR
 Control audio-reactive analysis.
 .TP
-.B dump \fIprefix\fR \fR[ count ]
-Write captured frames as PNG files.
+.B dump \fIprefix\fR \fR[ count ] \fR[\-\-output]
+Write captured frames as PNG files. Here \fB\-\-output\fR selects the
+composited output frame instead of the kernel's own render, and is not a
+screen target.
+.SH OPTIONS
+.TP
+.B \-\-socket \fIpath\fR
+Use another kernel control socket instead of
+.IR $XDG_RUNTIME_DIR/we-native.sock .
+.TP
+.B \-\-output \fIscreen\fR
+Restrict a targetable command to one output connector name (for example
+\fBHDMI-A-1\fR or \fBDP-1\fR). Names are listed by
+.B we-ctl status
+under
+.I screens[].name
+or by
+.BR "we-native \-\-list\-outputs" .
+.TP
+.B \-\-outputs \fIA,B,...\fR
+Restrict a targetable command to the comma-separated outputs;
+\fBall\fR or \fB*\fR means all outputs (same as omitting the option).
+Target options apply only to \fBapply\-*\fR, \fBset\fR,
+\fBset\-prop\fR, \fBmouse\fR and \fBunassign\fR, and may appear anywhere
+in the argument list. Only one of \fB\-\-output\fR and \fB\-\-outputs\fR
+may be given.
 .SH ENVIRONMENT
 .TP
 .B XDG_RUNTIME_DIR

@@ -116,7 +116,9 @@ verifying a build without the GUI:
 ```sh
 we-ctl status
 we-ctl apply-scene ~/Pictures/Wallpapers/<id>   # a bare <id> works too: same library-root lookup
-we-ctl set-prop MyColor="1 0 0"
+we-ctl apply-scene <id> --output HDMI-A-1       # only this screen (--outputs A,B for several)
+we-ctl unassign --output HDMI-A-1               # follow the default wallpaper again
+we-ctl set-prop MyColor="1 0 0" --outputs HDMI-A-1,DP-1
 we-ctl set fps=30
 ```
 

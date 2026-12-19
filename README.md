@@ -26,7 +26,7 @@
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub 主界面：已安装壁纸、右侧详情与属性面板">
 </p>
 
-**版本：** 1.1.6 ·
+**版本：** 1.1.7 ·
 [官网](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -68,12 +68,12 @@ GNOME 不实现 `wlr-layer-shell`；Ubuntu 26.04 还是 Wayland-only，已经没
 
 | 系统 | 包 | 依赖 |
 |---|---|---|
-| Debian 13 | `wallpaper-hub_1.1.6_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
-| Kubuntu 24.04 | `wallpaper-hub_1.1.6_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
-| Debian forky/sid（COSMIC 测试环境） | `wallpaper-hub_1.1.6_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
+| Debian 13 | `wallpaper-hub_1.1.7_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
+| Kubuntu 24.04 | `wallpaper-hub_1.1.7_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
+| Debian forky/sid（COSMIC 测试环境） | `wallpaper-hub_1.1.7_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.6_amd64_debian13.deb
+sudo apt install ./wallpaper-hub_1.1.7_amd64_debian13.deb
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
@@ -91,7 +91,8 @@ systemctl --user enable --now wallpaper-hub.service
   旧的 `~/Templates` 若存在会作为次级目录继续扫描。用 `WPHUB_LIBRARY_DIRS` 覆盖。
 - 界面：壁纸 / 创意工坊 / 下载 / 设置；工坊结果可直接下载到壁纸库。
 - 命令行：`we-ctl apply-scene <id|路径>`、`pause`、`status`（源码树里是
-  `scripts/we-ctl`）。
+  `scripts/we-ctl`）；多屏可用 `--output <屏幕>` / `--outputs A,B` 定向，
+  `we-ctl unassign` 取消逐屏绑定。
 - 关闭主窗口后应用留在托盘；托盘「退出」才会停止内核。
 - 下载只接受 scene / video / image；`application` / `web`、脚本、压缩包、符号链接
   和可执行文件会在导入前被拒绝。

@@ -2,6 +2,24 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
+## 已完成（包含在 v1.1.7）
+
+- 多显示器支持：supervisor + 每输出独立 worker，支持复制到全部或逐屏独立壁纸、
+  逐屏休眠/配速、热插拔与 `unassign`；Hub 设置页显示器卡片与详情面板逐屏按钮。
+- `we-ctl` 多屏支持：`--output` / `--outputs` 定向（apply-* / set / set-prop /
+  mouse）与 `unassign`，同步更新 man page、README、架构文档与官网 FAQ。
+- 遮挡休眠扩展到 wlroots 与 KDE Plasma（COSMIC 保留）；KDE 旧版 KWin 自动注册
+  用户级隐藏桌面项并刷新 KService 索引；多输出几何/输出归属过滤。
+- 官方 Wallpaper Engine 内置资产随仓库与安装包提供（`we-assets/` →
+  `/usr/share/wallpaper-hub/we-assets/`，不含 datasets）；应用 ID 改为
+  `io.github.sunrise_valley.wallpaper_hub`，旧 ID 配置自动迁移。
+- **发布准备（2026-12-19）**：版本号升至 `1.1.7`，CHANGELOG 归入
+  `[1.1.7] - 2026-12-19`；三套 deb 已构建并通过校验（Debian 13
+  `4f9900c9…`、Kubuntu 24.04 `d329a97e…`、forky-cosmic `4d9cb885…`，见
+  `dist/SHA256SUMS-1.1.7` 与 `dist/release-notes-1.1.7.md`）；测试：
+  `we-scene` 45、`we-scene-render` 341、`we-native` 119、`wallpaper-hub` 239
+  passed / 5 ignored。
+
 ## 已完成（包含在 v1.1.6）
 
 - 壁纸默认库改为 `~/Pictures/Wallpapers`；旧 `~/Templates` 作为次级根；设置页显示实际

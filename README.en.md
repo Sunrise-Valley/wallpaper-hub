@@ -30,7 +30,7 @@ WebView.**
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub main window: installed wallpapers with details and properties">
 </p>
 
-**Version:** 1.1.6 ·
+**Version:** 1.1.7 ·
 [Website](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -73,12 +73,12 @@ Pick the package for your distribution (**not interchangeable**), from
 
 | System | Package | Dependencies |
 |---|---|---|
-| Debian 13 | `wallpaper-hub_1.1.6_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
-| Kubuntu 24.04 | `wallpaper-hub_1.1.6_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
-| Debian forky/sid (COSMIC test environment) | `wallpaper-hub_1.1.6_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
+| Debian 13 | `wallpaper-hub_1.1.7_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
+| Kubuntu 24.04 | `wallpaper-hub_1.1.7_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
+| Debian forky/sid (COSMIC test environment) | `wallpaper-hub_1.1.7_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.6_amd64_debian13.deb
+sudo apt install ./wallpaper-hub_1.1.7_amd64_debian13.deb
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
@@ -99,7 +99,8 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
 - UI pages: Wallpapers / Workshop / Downloads / Settings; workshop results can be
   downloaded directly into the library.
 - CLI: `we-ctl apply-scene <id|path>`, `pause`, `status` (the source tree ships it
-  as `scripts/we-ctl`).
+  as `scripts/we-ctl`); target one or more screens with `--output <name>` /
+  `--outputs A,B`, and use `we-ctl unassign` to drop per-screen overrides.
 - Closing the main window keeps the app in the tray; the kernel stops only on
   tray → Quit.
 - Downloads accept scene / video / image only. `application` / `web`, scripts, archives,

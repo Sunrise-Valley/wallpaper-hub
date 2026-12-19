@@ -5,24 +5,36 @@
 
 用法:
   ./we-ctl status
-  ./we-ctl apply-image /path/to.jpg
-  ./we-ctl apply-video /path/to.mp4
-  ./we-ctl apply-scene ~/Pictures/Wallpapers/<id>         # WE scene 壁纸目录（自研渲染器）；只给 <id> 也行
+  ./we-ctl apply-image /path/to.jpg [--output <屏幕> | --outputs A,B]
+  ./we-ctl apply-video /path/to.mp4 [--output <屏幕> | --outputs A,B]
+  ./we-ctl apply-scene ~/Pictures/Wallpapers/<id> [--output <屏幕> | --outputs A,B]
+                                                        # WE scene 壁纸目录（自研渲染器）；只给 <id> 也行
                                                         #   （内核按 id 在本地库根目录里找：默认 ~/Pictures/Wallpapers，
                                                         #   旧 ~/Templates 作为次级目录）
+  ./we-ctl unassign [--output <屏幕> | --outputs A,B]   # 取消逐屏绑定，回到默认壁纸（省略=清除所有逐屏绑定）
   ./we-ctl pause | resume | quit
-  ./we-ctl mouse <x,y>                                   # 鼠标位置（归一化 0..1，y 向下；与内核同一口径）
+  ./we-ctl mouse <x,y> [--output <屏幕> | --outputs A,B]  # 鼠标位置（归一化 0..1，y 向下；与内核同一口径）
   ./we-ctl dump <前缀> [张数=10] [--output]              # 帧转储：把接下来 N 帧的上屏画面存成 PNG（内核侧渲染；上限 10 帧，编码在内核 worker 线程）
-                                                        #   --output：抓**合成器合成之后**的输出帧（raw 像素，上限 600；"屏上对不对"的硬证据）
+                                                        #   --output：抓**合成器合成之后**的输出帧（raw 像素，上限 600；"屏上对不对"的硬证据；
+                                                        #   这里的 --output 是 dump 的开关，不是屏幕目标）
   ./we-ctl audio on [monitor|own|static] | audio off | audio bands=0.1,0.2,...   # 音频频谱（粒子音频响应）
   ./we-ctl audio sinks                                   # 列出可用 sink（id / 名字 / 描述，标记默认）
   ./we-ctl audio sink=<id|名字|default|all>              # 音频分析跟哪一路输出（default 跟随系统）
   ./we-ctl set fps=30 scale=physical effects=all sleep=never sound=on fit=cover   # 改设置（见下）
+  ./we-ctl set fps=30 --output HDMI-A-1                  # 只对某块屏幕改设置
   ./we-ctl set time_scale=1.5 volume=40   # 播放速度（0.25~3.0×，只乘场景时间）/ 场景音频音量（0~100%，只改内核自己那条流）
   ./we-ctl set-prop name=value [name=value ...] [--clear] # 用户属性覆盖（壁纸参数页同一张表）
+  ./we-ctl set-prop theme=1 --outputs HDMI-A-1,DP-1     # 多屏定向下发属性
   ./we-ctl --socket /run/user/1000/we-native.sock status     # 指定 socket
 
 默认 socket: $XDG_RUNTIME_DIR/we-native.sock
+
+多屏目标（只适用于 apply-* / set / set-prop / mouse / unassign）:
+  --output <屏幕>       只针对一块屏幕（连接器名，如 HDMI-A-1 / DP-1；从 `we-ctl status`
+                        的 screens[].name 或 `we-native --list-outputs` 查看）
+  --outputs A,B,C       只针对多块屏幕（逗号分隔；all 或 * = 所有屏幕）
+  两个选项可出现在命令任意位置，但一次只能写一个；省略 = 所有屏幕。
+  apply-* 省略目标会复制到所有屏幕并清除逐屏覆盖；unassign 省略目标则清除所有逐屏覆盖。
 
 set 的可写字段（值域与内核一致，写错了这里就报错，不用等内核回执）：
   fps=1..240                         每秒最多画多少帧（内核会夹到 1..240）
@@ -79,11 +91,87 @@ AUDIO_USAGE = (
     "      we-ctl audio sink=<id|名字|default|all> # 分析跟哪一路输出"
 )
 SETPROP_USAGE = (
-    "用法: we-ctl set-prop <名字>=<值> [<名字>=<值> ...] [--clear]\n"
+    "用法: we-ctl set-prop <名字>=<值> [<名字>=<值> ...] [--clear] [--output <屏幕> | --outputs A,B]\n"
     "      we-ctl set-prop --clear                  # 清空整张覆盖表（回到壁纸默认值）\n"
     "值里有空格要加引号：set-prop text=\"Mouse pad\" text5=\"1 1 1\"\n"
     "名字/值的含义由壁纸自己的 project.json 决定，内核不认识任何属性名。"
 )
+TARGET_USAGE = "--output <屏幕> 或 --outputs A,B（逗号分隔；all/* = 所有屏幕）"
+TARGETABLE_COMMANDS = {
+    "apply-image",
+    "apply-video",
+    "apply-scene",
+    "set",
+    "set-prop",
+    "mouse",
+    "unassign",
+}
+ALL_COMMANDS = TARGETABLE_COMMANDS | {
+    "status",
+    "pause",
+    "resume",
+    "quit",
+    "audio",
+    "dump",
+}
+
+
+def extract_output_target(args: list[str], for_dump: bool) -> tuple[list[str], list[str] | None, str | None]:
+    """从参数里取走多屏目标选项。
+
+    返回 (剩余参数, 目标列表或 None=所有屏幕, 错误信息)。
+    `for_dump` 时保留裸 `--output`：它是 dump 的「抓合成后帧」开关，不是屏幕目标。
+    """
+    out: list[str] = []
+    target: list[str] | None = None
+    used = False
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        is_output = tok == "--output" or tok.startswith("--output=")
+        is_outputs = tok == "--outputs" or tok.startswith("--outputs=")
+        if for_dump and tok == "--output":
+            out.append(tok)
+            i += 1
+            continue
+        if is_output or is_outputs:
+            if for_dump:
+                return out, None, "--outputs 不能用于 dump（dump 的 --output 是抓合成后帧的开关）"
+            if used:
+                return out, None, "--output 与 --outputs 只能指定一个"
+            used = True
+            if tok in ("--output", "--outputs"):
+                if i + 1 >= len(args):
+                    return out, None, f"{tok} 后面缺少屏幕名"
+                val = args[i + 1]
+                i += 2
+            else:
+                val = tok.split("=", 1)[1]
+                i += 1
+            val = val.strip()
+            if is_output:
+                if not val:
+                    return out, None, "--output 后面缺少屏幕名"
+                target = None if val in ("all", "*") else [val]
+            else:
+                names = [p for p in val.replace(",", " ").split() if p]
+                if not names:
+                    return out, None, "--outputs 后面缺少屏幕名"
+                if any(n in ("all", "*") for n in names):
+                    target = None
+                else:
+                    target = names
+            continue
+        out.append(tok)
+        i += 1
+    return out, target, None
+
+
+def add_target(req: dict, target: list[str] | None) -> dict:
+    """把 --output/--outputs 解析出的目标写进请求；None = 所有屏幕（省略字段）。"""
+    if target:
+        req["outputs"] = target
+    return req
 
 
 def print_sinks(res: dict) -> None:
@@ -106,15 +194,48 @@ def print_sinks(res: dict) -> None:
 def main(argv: list[str]) -> int:
     args = list(argv)
     sock_path = DEFAULT_SOCK
-    if "--socket" in args:
-        i = args.index("--socket")
-        sock_path = args[i + 1]
-        del args[i : i + 2]
-
+    # --socket 可出现在任意位置；先取走它，避免和后面的位置参数混在一起。
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--socket":
+            if i + 1 >= len(args):
+                print("用法错误：--socket 后面需要 socket 路径", file=sys.stderr)
+                return 2
+            sock_path = args[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--socket="):
+            sock_path = tok.split("=", 1)[1]
+            i += 1
+            continue
+        rest.append(tok)
+        i += 1
+    args = rest
+    if not args:
+        print(__doc__)
+        return 2
+    # 判断命令名（不依赖选项顺序）；dump 的 --output 是抓帧开关，需要特殊保留。
+    cmd_guess = next((t for t in args if t in ALL_COMMANDS), "")
+    args, target, target_err = extract_output_target(args, for_dump=(cmd_guess == "dump"))
+    if target_err:
+        print(f"用法错误：{target_err}", file=sys.stderr)
+        return 2
     if not args:
         print(__doc__)
         return 2
     cmd = args[0]
+    target_used = target is not None or any(
+        t == "--output" or t.startswith("--output=") or t == "--outputs" or t.startswith("--outputs=")
+        for t in argv
+    )
+    # dump 的 --output 开关不算多屏目标
+    if cmd == "dump":
+        target_used = any(t == "--outputs" or t.startswith("--outputs=") for t in argv)
+    if target_used and cmd not in TARGETABLE_COMMANDS:
+        print(f"用法错误：{cmd} 不支持多屏目标（只适用于 apply-* / set / set-prop / mouse / unassign；{TARGET_USAGE}）", file=sys.stderr)
+        return 2
     req: dict
     # 只有 `audio sinks` 走这条：回执打完要顺手打一份人类可读的表
     want_sink_table = False
@@ -122,10 +243,17 @@ def main(argv: list[str]) -> int:
         req = {"cmd": "status"}
     elif cmd in ("apply-image", "apply-video", "apply-scene"):
         if len(args) < 2:
-            print(f"用法: we-ctl {cmd} <路径>", file=sys.stderr)
+            print(f"用法: we-ctl {cmd} <路径> [--output <屏幕> | --outputs A,B]", file=sys.stderr)
             return 2
         kind = {"apply-image": "image", "apply-video": "video", "apply-scene": "scene"}[cmd]
         req = {"cmd": "apply", "kind": kind, "path": os.path.abspath(args[1])}
+        add_target(req, target)
+    elif cmd == "unassign":
+        if len(args) != 1:
+            print("用法: we-ctl unassign [--output <屏幕> | --outputs A,B]", file=sys.stderr)
+            return 2
+        req = {"cmd": "unassign"}
+        add_target(req, target)
     elif cmd in ("pause", "resume", "quit"):
         req = {"cmd": cmd}
     elif cmd == "audio":
@@ -203,7 +331,7 @@ def main(argv: list[str]) -> int:
         # 鼠标位置（屏幕归一化 [0,1]，y 向下）——与内核 {"cmd":"mouse"} 同一口径。
         # 用法: we-ctl mouse 0.5,0.5   或   we-ctl mouse 0.5 0.5
         if len(args) < 2:
-            print("用法: we-ctl mouse <x,y> 或 we-ctl mouse x y（归一化 0..1）", file=sys.stderr)
+            print("用法: we-ctl mouse <x,y> 或 we-ctl mouse x y [--output <屏幕> | --outputs A,B]（归一化 0..1）", file=sys.stderr)
             return 2
         raw = " ".join(args[1:]).replace(",", " ").split()
         if len(raw) != 2:
@@ -218,6 +346,7 @@ def main(argv: list[str]) -> int:
             print("x/y 必须在 0..1 之间（屏幕归一化）", file=sys.stderr)
             return 2
         req = {"cmd": "mouse", "x": x, "y": y}
+        add_target(req, target)
     elif cmd == "set-prop":
         # 用户属性覆盖（壁纸参数页的 bool / 滑块 / 颜色 / 下拉 / 文本全走这条）。
         # 内核侧早有 serve::Cmd::SetProp（main.rs:545 解析、2831 落表 + 重建），但 CLI 从来没接
@@ -246,6 +375,7 @@ def main(argv: list[str]) -> int:
             print(SETPROP_USAGE, file=sys.stderr)
             return 2
         req = {"cmd": "set-prop", "props": props, "clear": clear}
+        add_target(req, target)
     elif cmd == "set":
         # 值域在这里先校验一遍：写错了立刻报错，而不是发出去等内核静默忽略
         allowed = {
@@ -322,6 +452,7 @@ def main(argv: list[str]) -> int:
             else:
                 print(f"未知字段：{k}（只有 fps/scale/effects/sleep/sound/fit/color/time_scale/volume）", file=sys.stderr)
                 return 2
+        add_target(req, target)
     else:
         print(f"未知子命令：{cmd}", file=sys.stderr)
         return 2
