@@ -36,6 +36,11 @@ Drop per-screen assignments so the selected outputs follow the default wallpaper
 again (or become idle when there is no default). Without \fB\-\-output\fR or
 \fB\-\-outputs\fR, clears every per-screen override.
 .TP
+.B span \fIall|off|A,B\fR
+Enable spanning one wallpaper across outputs (virtual canvas split by each
+output's logical position/size) or turn it off. Accepts \fB\-\-output\fR or
+\fB\-\-outputs\fR.
+.TP
 .B pause, resume, quit
 Pause, resume or stop the kernel.
 .TP
@@ -78,7 +83,7 @@ or by
 Restrict a targetable command to the comma-separated outputs;
 \fBall\fR or \fB*\fR means all outputs (same as omitting the option).
 Target options apply only to \fBapply\-*\fR, \fBset\fR,
-\fBset\-prop\fR, \fBmouse\fR and \fBunassign\fR, and may appear anywhere
+\fBset\-prop\fR, \fBmouse\fR, \fBspan\fR and \fBunassign\fR, and may appear anywhere
 in the argument list. Only one of \fB\-\-output\fR and \fB\-\-outputs\fR
 may be given.
 .SH ENVIRONMENT

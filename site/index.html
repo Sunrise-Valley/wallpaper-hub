@@ -94,7 +94,7 @@
         "name": "Does it support multiple monitors?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Yes. Each output can run its own wallpaper: applying without a target copies it to every screen, while per-screen assignments let each display keep a different scene, video or image. Every output renders, paces and sleeps independently; spanning one wallpaper across outputs is not implemented."
+          "text": "Yes. Each output can run its own wallpaper: applying without a target copies it to every screen, while per-screen assignments let each display keep a different scene, video or image. Every output renders, paces and sleeps independently; spanning one wallpaper across outputs is supported via Settings → Displays or `we-ctl span` (each output renders its slice of the virtual canvas)."
         }
       },
       {
@@ -382,8 +382,8 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
           <strong>GNOME:</strong> Mutter draws its own background and does not implement
           <code>wlr-layer-shell</code>; Ubuntu 26.04 is Wayland-only, so switching to Xorg
           is not a fallback. <strong>Multi-monitor:</strong> each output renders
-          independently and can show the same (copied) or its own wallpaper; spanning
-          one wallpaper across outputs is not implemented. See
+          independently and can show the same (copied), its own wallpaper, or one
+          wallpaper spanned across outputs. See
           <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/docs/COMPATIBILITY.md">docs/COMPATIBILITY.md</a>
           for the full matrix.
         </p>
@@ -416,7 +416,7 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
           </details>
           <details>
             <summary>Does it support multiple monitors?</summary>
-            <p>Yes. Each output can run its own wallpaper: applying without a target copies it to every screen, while per-screen assignments let each display keep a different scene, video or image. Every output renders, paces and sleeps independently; spanning one wallpaper across outputs is not implemented.</p>
+            <p>Yes. Each output can run its own wallpaper: applying without a target copies it to every screen, while per-screen assignments let each display keep a different scene, video or image. Every output renders, paces and sleeps independently; spanning one wallpaper across outputs is supported via Settings → Displays or `we-ctl span` (each output renders its slice of the virtual canvas).</p>
           </details>
           <details>
             <summary>Is Wallpaper Hub affiliated with Valve or Wallpaper Engine?</summary>
