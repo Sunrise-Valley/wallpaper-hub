@@ -153,8 +153,8 @@ pub fn source_bar(active: Page, paused: bool) -> Element<'static, Message> {
 
 /// 设置页顶部的分类标签（对应桌面版 settingsTabs）。
 pub fn settings_tabs(active: usize) -> Element<'static, Message> {
-    let labels = ["性能", "通用", "音频", "指针"];
-    let mut row = widget::row::with_capacity(4).spacing(2.0);
+    let labels = ["性能", "通用", "音频", "指针", "省电"];
+    let mut row = widget::row::with_capacity(5).spacing(2.0);
     for (i, label) in labels.iter().enumerate() {
         let on = i == active.min(labels.len() - 1);
         row = row.push(

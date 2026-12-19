@@ -357,6 +357,135 @@ mod video {
     }
 }
 
+/// 省电策略：每种遮挡状态下用户选择的动作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SaveMode {
+    Normal,
+    Low,
+    Pause,
+    Terminate,
+}
+
+impl SaveMode {
+    fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "normal" => Some(Self::Normal),
+            "low" => Some(Self::Low),
+            "pause" => Some(Self::Pause),
+            "terminate" => Some(Self::Terminate),
+            _ => None,
+        }
+    }
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Low => "low",
+            Self::Pause => "pause",
+            Self::Terminate => "terminate",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SleepPolicy {
+    partial: SaveMode,
+    maximized: SaveMode,
+    fullscreen: SaveMode,
+    lock: SaveMode,
+    low_fps: u64,
+    partial_percent: u8,
+}
+
+impl Default for SleepPolicy {
+    fn default() -> Self {
+        Self {
+            partial: SaveMode::Normal,
+            maximized: SaveMode::Normal,
+            fullscreen: SaveMode::Pause,
+            lock: SaveMode::Pause,
+            low_fps: 5,
+            partial_percent: 30,
+        }
+    }
+}
+
+impl SleepPolicy {
+    fn from_legacy(mode: &str, legacy_max_flag: bool) -> Self {
+        let mut p = Self::default();
+        match mode {
+            "never" => {
+                p.fullscreen = SaveMode::Normal;
+                p.maximized = SaveMode::Normal;
+                p.lock = SaveMode::Normal;
+            }
+            "maximized" => {
+                p.maximized = SaveMode::Pause;
+            }
+            _ => {}
+        }
+        if legacy_max_flag {
+            p.maximized = SaveMode::Pause;
+        }
+        p
+    }
+    fn as_json(&self) -> String {
+        format!(
+            "{{\"partial\":\"{}\",\"maximized\":\"{}\",\"fullscreen\":\"{}\",\"lock\":\"{}\",\"low_fps\":{},\"partial_percent\":{}}}",
+            self.partial.as_str(),
+            self.maximized.as_str(),
+            self.fullscreen.as_str(),
+            self.lock.as_str(),
+            self.low_fps,
+            self.partial_percent
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum OcclusionState {
+    #[default]
+    Normal,
+    Partial,
+    Maximized,
+    Fullscreen,
+    Lock,
+}
+
+impl OcclusionState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Partial => "partial",
+            Self::Maximized => "maximized",
+            Self::Fullscreen => "fullscreen",
+            Self::Lock => "lock",
+        }
+    }
+}
+
+/// 按优先级（锁屏 > 全屏 > 最大化 > 部分遮挡）选出当前状态及对应动作。
+fn evaluate_policy(
+    policy: &SleepPolicy,
+    locked: bool,
+    fullscreen: bool,
+    maximized: bool,
+    partial: bool,
+) -> (OcclusionState, SaveMode, &'static str) {
+    if locked {
+        return (OcclusionState::Lock, policy.lock, "锁屏");
+    }
+    if fullscreen {
+        return (OcclusionState::Fullscreen, policy.fullscreen, "全屏");
+    }
+    if maximized {
+        return (OcclusionState::Maximized, policy.maximized, "最大化");
+    }
+    if partial {
+        return (OcclusionState::Partial, policy.partial, "部分遮挡");
+    }
+    (OcclusionState::Normal, SaveMode::Normal, "")
+}
+
 // ── 控制面（b4）：Unix socket + JSON 行协议 ────────────────────────
 // 自研内核不再"一个壁纸一个进程"，而是常驻；GUI/CLI 通过这个控制面换壁纸、暂停、查状态。
 // 协议：一行一个 JSON 请求，服务端回一行 JSON。
@@ -370,6 +499,7 @@ mod video {
 // 每秒空转一万六千次、白烧 0.3 个核）。换成 socketpair 这种 self-pipe 写法：
 // 写一字节 = 唤醒，读一次 = 排空，语义不含糊。（诊断计数保留在 status 里备查。）
 mod serve {
+    use super::{SaveMode, SleepPolicy};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::fd::RawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -456,6 +586,10 @@ mod serve {
             sink: Option<String>,
             sinks: bool,
         },
+        /// 省电策略矩阵（每种遮挡状态选 normal/low/pause/terminate）。
+        SetPolicy(SleepPolicy),
+        /// 会话锁屏状态（由 supervisor 轮询 logind 后广播）。
+        Lock { locked: bool },
         Unknown(String),
     }
 
@@ -625,6 +759,22 @@ mod serve {
                 sink: field(line, "sink"),
                 // `"sinks":true`（裸布尔，走 bool_field）
                 sinks: bool_field(line, "sinks"),
+            },
+            Some("sleep_policy") => {
+                let d = SleepPolicy::default();
+                Cmd::SetPolicy(SleepPolicy {
+                    partial: field(line, "partial").and_then(|v| SaveMode::parse(&v)).unwrap_or(d.partial),
+                    maximized: field(line, "maximized").and_then(|v| SaveMode::parse(&v)).unwrap_or(d.maximized),
+                    fullscreen: field(line, "fullscreen").and_then(|v| SaveMode::parse(&v)).unwrap_or(d.fullscreen),
+                    lock: field(line, "lock").and_then(|v| SaveMode::parse(&v)).unwrap_or(d.lock),
+                    low_fps: num_field(line, "low_fps").unwrap_or(d.low_fps).clamp(1, 60),
+                    partial_percent: num_field(line, "partial_percent")
+                        .unwrap_or(d.partial_percent as u64)
+                        .clamp(1, 100) as u8,
+                })
+            }
+            Some("lock") => Cmd::Lock {
+                locked: bool_field(line, "locked"),
             },
             other => Cmd::Unknown(other.unwrap_or("").to_string()),
         }
@@ -1774,7 +1924,24 @@ fn main() {
         dpy_ptr: conn.backend().display_ptr() as usize,
         fps: initial_fps(),
         fps_requested: None,
-        sleep_mode: std::env::var("WE_SLEEP_MODE").unwrap_or_else(|_| "fullscreen".to_string()),
+        sleep_mode: {
+            let m = std::env::var("WE_SLEEP_MODE").unwrap_or_else(|_| "fullscreen".to_string());
+            m
+        },
+        policy: {
+            let m = std::env::var("WE_SLEEP_MODE").unwrap_or_else(|_| "fullscreen".to_string());
+            SleepPolicy::from_legacy(&m, sleep_on_maximized)
+        },
+        policy_explicit: false,
+        locked: false,
+        policy_state: OcclusionState::Normal,
+        policy_mode: SaveMode::Normal,
+        last_policy_mode: SaveMode::Normal,
+        terminated: false,
+        terminated_released: false,
+        need_resume: false,
+        stored_source: None,
+        stored_fps: None,
         render_scale: std::env::var("WE_RENDER_SCALE").unwrap_or_else(|_| "physical".to_string()),
         sound_on: std::env::var("WE_SOUND").map(|v| v != "0").unwrap_or(true),
         time_scale: we_scene_render::time_scale(),
@@ -2064,6 +2231,7 @@ fn main() {
         // video / image layers). `scene.frames` alone reads 0 for a video wallpaper, so every
         // slow-lap line on a video wallpaper used to print `frames=0` while frames were climbing.
         let frames_before = wall.frames_presented();
+        wall.tick_policy_state();
         // probe: exercise the surface-closed recovery (same body the compositor's
         // `closed` event calls) without unplugging a display.
         if let Some(ms) = debug_drop_surface_ms {
@@ -2555,8 +2723,25 @@ struct Wall {
     fps: u64,
     /// 最近一次 `set fps=` 的原始请求值（越界时和生效值并排回报）。
     fps_requested: Option<u64>,
-    /// 睡眠策略：never / fullscreen（默认）/ maximized
+    /// 旧版睡眠策略：never / fullscreen（默认）/ maximized（兼容 we-ctl/旧客户端）
     sleep_mode: String,
+    /// 省电策略矩阵：部分遮挡 / 最大化 / 全屏 / 锁屏各自 normal/low/pause/terminate
+    policy: SleepPolicy,
+    /// 是否收到过显式 `sleep_policy`（收到后旧的 `set sleep=` 不再覆盖矩阵）
+    policy_explicit: bool,
+    /// 会话锁屏状态（supervisor 轮询 logind 后下发；单独 we-native 默认 false）
+    locked: bool,
+    /// 当前命中的遮挡状态 / 动作（status 回报 + 日志）
+    policy_state: OcclusionState,
+    policy_mode: SaveMode,
+    /// 上一次 policy_mode，用于变化时重置配速
+    last_policy_mode: SaveMode,
+    /// Terminate 动作：资源是否已释放 / 条件解除后是否需要重新拉起 / 已保存的源
+    terminated: bool,
+    terminated_released: bool,
+    need_resume: bool,
+    stored_source: Option<(String, String)>,
+    stored_fps: Option<u64>,
     /// 渲染尺寸：physical（默认，锐）/ logical（省 GPU）
     render_scale: String,
     /// 配乐总开关（`set sound=off` / `WE_SOUND=0`）：机制就一个，策略留给界面
@@ -2825,6 +3010,8 @@ struct WindowFacts {
     outputs: Vec<String>,
     /// 有没有哪个输出上铺满了整块屏幕（geometry 覆盖；wlroots 协议无几何，靠 fullscreen 状态）
     covers_output: bool,
+    /// 窗口几何覆盖其所在输出的面积百分比（0..=100；COSMIC/KDE 能算，wlroots 恒 0）
+    coverage_pct: u8,
     /// KDE：窗口 UUID（用于关闭时从去重表移除）
     uuid: String,
     /// KDE：是否已收到 initial_state（首批事件成组，避免中途重算造成睡→醒抖动）
@@ -3157,6 +3344,97 @@ impl Wall {
         !self.suppressed && !self.user_paused
     }
 
+    /// 低速模式下的实际渲染帧率上限（不改变用户设置的目标 fps）。
+    fn effective_fps(&self) -> u64 {
+        if self.policy_mode == SaveMode::Low {
+            self.fps.min(self.policy.low_fps.max(1)).max(1)
+        } else {
+            self.fps.max(1)
+        }
+    }
+
+    /// 主循环每轮调用：处理 Terminate 的资源释放与条件解除后的重新拉起。
+    fn tick_policy_state(&mut self) {
+        if self.terminated && !self.terminated_released {
+            self.release_for_terminate();
+        }
+        if self.need_resume {
+            self.need_resume = false;
+            if self.terminated_released {
+                self.resume_from_terminate();
+            }
+        }
+    }
+
+    fn release_for_terminate(&mut self) {
+        if self.terminated_released {
+            return;
+        }
+        let in_flight = self
+            .scene
+            .as_ref()
+            .map(|s| s.commit_pending())
+            .unwrap_or(false)
+            || self
+                .video_gpu
+                .as_ref()
+                .map(|g| g.commit_pending())
+                .unwrap_or(false);
+        if in_flight {
+            return;
+        }
+        if self.stored_fps.is_none() {
+            self.stored_fps = Some(self.fps);
+        }
+        self.pending_apply = None;
+        self.pending_rebuild = false;
+        self.scene = None;
+        self.scene_t0 = None;
+        self.scene_path = None;
+        self.video = None;
+        self.vdec = None;
+        self.video_gpu = None;
+        self.video_path = None;
+        self.video_next = None;
+        self.video_commit_hold = false;
+        self.audio = None;
+        self.audio_for = None;
+        self.image_path = None;
+        self.fade_src = None;
+        self.retired.clear();
+        self.surfaces.clear();
+        self.frame_cb = None;
+        self.frame_wait_since = None;
+        self.scene_static_hold = false;
+        self.commit_stall_hold = false;
+        self.terminated_released = true;
+        println!("[省电] 终止：已释放渲染/解码/表面资源（条件解除后自动重新拉起）");
+    }
+
+    fn resume_from_terminate(&mut self) {
+        if !self.terminated_released {
+            return;
+        }
+        self.terminated_released = false;
+        let Some((kind, path)) = self.stored_source.clone() else {
+            println!("[省电] 条件解除，但没有已保存的壁纸可重新拉起");
+            return;
+        };
+        println!("[省电] 条件解除：重新拉起 {kind} {path}");
+        match self.apply_source(&kind, &path) {
+            Ok(()) => {
+                if let Some(fps) = self.stored_fps.take() {
+                    self.fps = fps;
+                    self.fps_requested = Some(fps);
+                    self.reset_pace();
+                }
+                self.recompute_suppression();
+                self.sync_decoder();
+            }
+            Err(e) => eprintln!("[省电] 重新拉起失败：{e}"),
+        }
+    }
+
     /// 把解码器的 SIGSTOP/SIGCONT 状态同步到"睡眠 ∪ 用户暂停"
     fn sync_decoder(&mut self) {
         let want_pause = !self.is_active();
@@ -3399,6 +3677,10 @@ impl Wall {
         }
         let resolved_path = resolved.to_string_lossy().into_owned();
         let path = resolved_path.as_str();
+        self.stored_source = Some((kind.to_string(), path.to_string()));
+        if self.terminated {
+            self.terminated_released = false;
+        }
         // 上一帧的 `eglSwapBuffers` 还在 `we-commit` 线程里时不能丢旧渲染器：
         // `Gl::drop` 会看到 Busy ⇒ `_exit(0)`，`capture_frame` 还会跨线程抢 EGL context。
         // 先排队，等 tick 看到交帧回收后再走完整切换。
@@ -3590,7 +3872,7 @@ impl Wall {
         // 实际出帧率（刷新吸附 + 自适应降档之后），供界面显示
         let eff_fps = 1e9 / self.scene_period().as_nanos().max(1) as f64;
         let mut out = format!(
-            "{{\"ok\":true,\"kind\":\"{kind}\",\"path\":\"{}\",\"playing\":{},\"suppressed\":{},\"user_paused\":{},\"frames\":{},\"decode_w\":{dw},\"decode_h\":{dh},\"outputs\":{},\"cpu_s\":{cpu_s:.2},\"rss_mb\":{:.1},\"fps\":{},\"eff_fps\":{:.2},\"pace_drop\":{},\"fps_req\":{},\"fps_min\":{},\"fps_max\":{},\"scene_time\":{:.3},\"sleep\":\"{}\",\"scale\":\"{}\",\"effects\":\"{}\",\"static\":{},\"time_scale\":{},\"volume\":{},\"volume_sink\":\"{}\",\"polls\":{},\"ticks\":{},\"wl_wakes\":{},\"cmd_wakes\":{},\"last_to\":{},\"poll_err\":{},\"p_npos\":{},\"p_nzero\":{},\"p_nerr\":{},\"p_to0\":{},\"to_hist\":{:?},\"due_asked\":{},\"due_true\":{},\"audio_tracks\":{},\"audio_playing\":{},\"mouse\":\"{}\",\"mouse_events\":{},\"mouse_src\":\"{}\",\"pointer_events\":{},\"mouse_enter\":{},\"mouse_leave\":{},\"mouse_motion\":{},\"mouse_input\":{},\"pointer_bound\":{},\"pointer_global_ok\":{},\"pointer_global_ready\":{},\"pointer_global_events\":{},\"pointer_global_enter\":{},\"mouse_wl\":\"{}\",\"mouse_cs\":\"{}\",\"audio\":\"{}\",\"audio_sink\":\"{}\",\"cm_total\":{},\"cm_seen\":{},\"cb_done\":{},\"cb_gated\":{},\"cb_timeouts\":{},\"cb_gap_p50\":{:.1},\"cb_gap_p95\":{:.1},\"frame_cb\":{},\"ovcap\":\"{}\",\"commit_pending_ms\":{}}}",
+            "{{\"ok\":true,\"kind\":\"{kind}\",\"path\":\"{}\",\"playing\":{},\"suppressed\":{},\"user_paused\":{},\"frames\":{},\"decode_w\":{dw},\"decode_h\":{dh},\"outputs\":{},\"cpu_s\":{cpu_s:.2},\"rss_mb\":{:.1},\"fps\":{},\"eff_fps\":{:.2},\"pace_drop\":{},\"fps_req\":{},\"fps_min\":{},\"fps_max\":{},\"scene_time\":{:.3},\"sleep\":\"{}\",\"policy_state\":\"{}\",\"policy_mode\":\"{}\",\"scale\":\"{}\",\"effects\":\"{}\",\"static\":{},\"time_scale\":{},\"volume\":{},\"volume_sink\":\"{}\",\"polls\":{},\"ticks\":{},\"wl_wakes\":{},\"cmd_wakes\":{},\"last_to\":{},\"poll_err\":{},\"p_npos\":{},\"p_nzero\":{},\"p_nerr\":{},\"p_to0\":{},\"to_hist\":{:?},\"due_asked\":{},\"due_true\":{},\"audio_tracks\":{},\"audio_playing\":{},\"mouse\":\"{}\",\"mouse_events\":{},\"mouse_src\":\"{}\",\"pointer_events\":{},\"mouse_enter\":{},\"mouse_leave\":{},\"mouse_motion\":{},\"mouse_input\":{},\"pointer_bound\":{},\"pointer_global_ok\":{},\"pointer_global_ready\":{},\"pointer_global_events\":{},\"pointer_global_enter\":{},\"mouse_wl\":\"{}\",\"mouse_cs\":\"{}\",\"audio\":\"{}\",\"audio_sink\":\"{}\",\"cm_total\":{},\"cm_seen\":{},\"cb_done\":{},\"cb_gated\":{},\"cb_timeouts\":{},\"cb_gap_p50\":{:.1},\"cb_gap_p95\":{:.1},\"frame_cb\":{},\"ovcap\":\"{}\",\"commit_pending_ms\":{}}}",
             serve::jesc(&path),
             self.video_path.is_some() || self.scene_path.is_some(),
             self.suppressed,
@@ -3609,6 +3891,8 @@ impl Wall {
             // 场景时刻（只给"播放速度是否真的生效"取证；time_scale=1 时就是墙钟秒）
             self.scene.as_ref().map(|s| s.scene_time()).unwrap_or(0.0),
             serve::jesc(&self.sleep_mode),
+            self.policy_state.as_str(),
+            self.policy_mode.as_str(),
             serve::jesc(&self.render_scale),
             if self.effects_on { "all" } else { "none" },
             // 省电档静态帧是否已经冻结（只给诊断/验收看）。
@@ -3865,6 +4149,9 @@ impl Wall {
                 }
                 if let Some(v) = sleep {
                     if v == "never" || v == "fullscreen" || v == "maximized" {
+                        if !self.policy_explicit {
+                            self.policy = SleepPolicy::from_legacy(&v, self.sleep_on_maximized);
+                        }
                         self.sleep_mode = v;
                     }
                 }
@@ -4016,6 +4303,24 @@ impl Wall {
                     ),
                     false,
                 )
+            }
+            serve::Cmd::SetPolicy(policy) => {
+                self.policy = policy;
+                self.policy_explicit = true;
+                println!("[省电] 新策略：{}", self.policy.as_json());
+                self.recompute_suppression();
+                self.sync_decoder();
+                (
+                    format!("{{\"ok\":true,\"policy\":{}}}", self.policy.as_json()),
+                    false,
+                )
+            }
+            serve::Cmd::Lock { locked } => {
+                self.locked = locked;
+                println!("[省电] 锁屏状态 → {locked}");
+                self.recompute_suppression();
+                self.sync_decoder();
+                (format!("{{\"ok\":true,\"locked\":{locked}}}"), false)
             }
             serve::Cmd::SetProp { props, clear } => {
                 // 通用搬运：把（名字, 值）写进渲染器的用户属性覆盖表（`WE_PROP_*` / `--prop` 同一张表）。
@@ -4317,7 +4622,7 @@ impl Wall {
     /// This lap drew no video frame: push the next one out by a period (same rule as the
     /// post-draw pacing, so the two never fight). Prevents a poll(0) spin while a submit is late.
     fn defer_video(&mut self) {
-        let period = Duration::from_millis(1000 / self.fps.max(1));
+        let period = Duration::from_millis(1000 / self.effective_fps());
         let now = std::time::Instant::now();
         self.video_next = Some(match self.video_next {
             Some(prev) if prev + period > now => prev + period,
@@ -4538,7 +4843,7 @@ impl Wall {
             );
         }
         // 严格按周期推进（和 scene 同一套：把干活时间吸收进周期，别叠成双倍周期）
-        let period = Duration::from_millis(1000 / self.fps.max(1));
+        let period = Duration::from_millis(1000 / self.effective_fps());
         let now = std::time::Instant::now();
         self.video_next = Some(match self.video_next {
             Some(prev) if prev + period > now => prev + period,
@@ -5243,12 +5548,13 @@ impl Wall {
     /// 本帧的出帧周期：按屏刷新率吸附到整数个刷新（见 [`scene_period`]）；
     /// 若自适应降过帧，再多等 `pace_drop` 个刷新。
     fn scene_period(&self) -> Duration {
+        let fps = self.effective_fps();
         if pace_snap_on() {
             if let Some(r) = self.output_refresh_mhz().filter(|r| *r > 0) {
-                return scene_period_dropped(self.fps, r, self.pace_drop);
+                return scene_period_dropped(fps, r, self.pace_drop);
             }
         }
-        scene_period(self.fps, None)
+        scene_period(fps, None)
     }
 
     /// 自适应降帧：最近 128 个合成器帧间隔里如果**超期比例 ≥10%**且连续两个窗口
@@ -6800,6 +7106,7 @@ delegate_registry!(Wall);
 /// 这两档确实不等价：COSMIC 有顶部面板时，最大化窗口的高度是"输出高 - 面板高"，
 /// 几何上够不到 `covers_output`（那 ±4px 容差挡不住 32px 面板）⇒ 全屏档不睡、最大化档睡。
 /// `legacy_max_flag` = 启动参数 `--sleep-on-maximized`（老开关，保留兼容：不管什么档都算最大化）。
+#[allow(dead_code)]
 fn sleep_reason(f: &WindowFacts, mode: &str, legacy_max_flag: bool) -> Option<&'static str> {
     if mode == "never" || f.closed || f.minimized {
         return None;
@@ -6869,6 +7176,7 @@ fn apply_kde_geometry(
     if width == 0 || height == 0 {
         f.outputs.clear();
         f.covers_output = false;
+        f.coverage_pct = 0;
         return;
     }
     let x2 = x as i64 + width as i64;
@@ -6886,17 +7194,20 @@ fn apply_kde_geometry(
         }
     }
     match best {
-        Some((name, _, (ox, oy, ow, oh))) => {
+        Some((name, area, (ox, oy, ow, oh))) => {
             let tol = 4i64;
             f.outputs = vec![name];
             f.covers_output = x as i64 <= ox as i64 + tol
                 && y as i64 <= oy as i64 + tol
                 && x2 >= ox as i64 + ow as i64 - tol
                 && y2 >= oy as i64 + oh as i64 - tol;
+            let total = (ow as i64).max(1) * (oh as i64).max(1);
+            f.coverage_pct = ((area * 100) / total).clamp(0, 100) as u8;
         }
         None => {
             f.outputs.clear();
             f.covers_output = false;
+            f.coverage_pct = 0;
         }
     }
 }
@@ -6981,10 +7292,13 @@ impl Wall {
         }
     }
 
-    /// 汇总所有窗口事实，判断现在该渲染还是该睡觉
+    /// 汇总所有窗口事实 × 省电策略矩阵，判断当前状态/动作并落地。
     fn recompute_suppression(&mut self) {
-        let mut reason: Option<&'static str> = None;
+        let mut fullscreen = false;
+        let mut maximized = false;
+        let mut partial = false;
         let mut who = String::new();
+        let threshold = self.policy.partial_percent;
         for facts in self
             .windows
             .iter()
@@ -6993,31 +7307,76 @@ impl Wall {
             .chain(self.kde_windows.iter().map(|(_, f)| f))
         {
             let f = facts.lock().unwrap_or_else(|e| e.into_inner());
-            if !self.window_on_target(&f) {
+            if f.closed || f.minimized || !self.window_on_target(&f) {
                 continue;
             }
-            if let Some(r) = sleep_reason(&f, &self.sleep_mode, self.sleep_on_maximized) {
-                if reason.is_none() {
-                    reason = Some(r);
-                    // v2+ 起 COSMIC 不再发 title/app_id（已弃用），拿不到就照实说
-                    who = if f.title.is_empty() {
-                        if f.app_id.is_empty() { "(标题未提供)".into() } else { f.app_id.clone() }
-                    } else {
-                        f.title.clone()
-                    };
-                }
+            let is_full = f.fullscreen || f.covers_output;
+            if is_full {
+                fullscreen = true;
+            } else if f.maximized {
+                maximized = true;
+            } else if threshold > 0 && f.coverage_pct >= threshold {
+                partial = true;
+            }
+            if who.is_empty() && (is_full || f.maximized || (threshold > 0 && f.coverage_pct >= threshold)) {
+                who = if f.title.is_empty() {
+                    if f.app_id.is_empty() { "(标题未提供)".into() } else { f.app_id.clone() }
+                } else {
+                    f.title.clone()
+                };
             }
         }
-        self.suppressed = reason.is_some() && !no_sleep();
+        let (state, mode, reason) = evaluate_policy(
+            &self.policy,
+            self.locked,
+            fullscreen,
+            maximized,
+            partial,
+        );
+        let mode_changed = mode != self.last_policy_mode;
+        let state_changed = state != self.policy_state;
+        self.policy_state = state;
+        self.policy_mode = mode;
+        if mode_changed {
+            self.last_policy_mode = mode;
+            self.reset_pace();
+            self.scene_next = None;
+            self.video_next = None;
+            println!(
+                "[省电] 状态={} → 模式={}（fps={}{}）",
+                state.as_str(),
+                mode.as_str(),
+                self.effective_fps(),
+                if self.policy_explicit { "，用户策略" } else { "，兼容默认" }
+            );
+        } else if state_changed {
+            println!(
+                "[省电] 遮挡状态 → {}（模式={}）",
+                state.as_str(),
+                mode.as_str()
+            );
+        }
+        let sleep = matches!(mode, SaveMode::Pause | SaveMode::Terminate);
+        self.suppressed = sleep && !no_sleep();
+        if mode == SaveMode::Terminate {
+            self.terminated = true;
+            self.need_resume = false;
+        } else if self.terminated {
+            self.terminated = false;
+            self.need_resume = true;
+        }
         if self.suppressed != self.last_suppressed {
             self.last_suppressed = self.suppressed;
-            // 日志带上"为什么睡"，测试睡眠策略时不用猜（是最大化还是真全屏）
             if self.suppressed {
-                println!("[睡眠] 「{who}」{} → 停渲（释放占用）", reason.unwrap_or("?"));
-            } else {
-                println!("[活跃] 挡屏窗口消失 → 恢复渲染");
+                println!(
+                    "[睡眠] 「{}」{} → {}（{mode:?}）",
+                    who,
+                    reason,
+                    if mode == SaveMode::Terminate { "终止渲染" } else { "停渲" }
+                );
+            } else if !self.terminated_released {
+                println!("[活跃] 遮挡解除 → 恢复渲染");
             }
-            // 关键一刀：真正停止/恢复 ffmpeg 解码（SIGSTOP/SIGCONT），而不是只停提交
             self.sync_decoder();
         }
         // 交帧冻结的解除：窗口不再盖住壁纸 ⇒ 立即尝试恢复。
@@ -7278,6 +7637,13 @@ impl Dispatch<ct::zcosmic_toplevel_handle_v1::ZcosmicToplevelHandleV1, Arc<Mutex
                             && y <= 2
                             && width >= ow - 4
                             && height >= oh - 4;
+                        let total = (ow as i64 * oh as i64).max(1);
+                        let area = (width as i64 * height as i64).clamp(0, total);
+                        f.coverage_pct = if applies_here {
+                            ((area * 100) / total).clamp(0, 100) as u8
+                        } else {
+                            0
+                        };
                     }
                 }
                 Event::Closed => {
@@ -7617,6 +7983,83 @@ impl Dispatch<WpViewport, ()> for Wall {
 }
 
 delegate_simple!(Wall, wp_viewporter::WpViewporter, 1);
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    #[test]
+    fn policy_matrix_priority_and_modes() {
+        let mut p = SleepPolicy::default();
+        p.partial = SaveMode::Low;
+        p.maximized = SaveMode::Pause;
+        p.fullscreen = SaveMode::Terminate;
+        p.lock = SaveMode::Pause;
+        let (st, mode, reason) = evaluate_policy(&p, false, false, false, false);
+        assert_eq!((st, mode), (OcclusionState::Normal, SaveMode::Normal));
+        assert_eq!(reason, "");
+        assert_eq!(
+            evaluate_policy(&p, false, false, false, true).0,
+            OcclusionState::Partial
+        );
+        assert_eq!(evaluate_policy(&p, false, false, false, true).1, SaveMode::Low);
+        assert_eq!(
+            evaluate_policy(&p, false, false, true, true).0,
+            OcclusionState::Maximized,
+            "最大化优先于部分遮挡"
+        );
+        assert_eq!(
+            evaluate_policy(&p, false, true, true, true).0,
+            OcclusionState::Fullscreen,
+            "全屏优先于最大化"
+        );
+        assert_eq!(
+            evaluate_policy(&p, true, true, true, true).0,
+            OcclusionState::Lock,
+            "锁屏优先级最高"
+        );
+        assert_eq!(evaluate_policy(&p, false, true, false, false).1, SaveMode::Terminate);
+    }
+
+    #[test]
+    fn parse_sleep_policy_and_lock_commands() {
+        let line = r#"{"cmd":"sleep_policy","partial":"low","maximized":"normal","fullscreen":"pause","lock":"terminate","low_fps":7,"partial_percent":45}"#;
+        let serve::Cmd::SetPolicy(p) = serve::parse(line) else { panic!() };
+        assert_eq!(p.partial, SaveMode::Low);
+        assert_eq!(p.maximized, SaveMode::Normal);
+        assert_eq!(p.fullscreen, SaveMode::Pause);
+        assert_eq!(p.lock, SaveMode::Terminate);
+        assert_eq!(p.low_fps, 7);
+        assert_eq!(p.partial_percent, 45);
+        let serve::Cmd::Lock { locked: true } = serve::parse(r#"{"cmd":"lock","locked":true}"#) else { panic!() };
+        let serve::Cmd::Lock { locked: false } = serve::parse(r#"{"cmd":"lock","locked":false}"#) else { panic!() };
+    }
+
+    #[test]
+    fn kde_geometry_records_coverage_percent() {
+        let mut f = WindowFacts::default();
+        let outputs = vec![("DP-1".to_string(), (0, 0, 1000, 1000))];
+        apply_kde_geometry(&mut f, 0, 0, 500, 500, &outputs);
+        assert_eq!(f.coverage_pct, 25);
+        assert!(!f.covers_output);
+        apply_kde_geometry(&mut f, 0, 0, 1000, 1000, &outputs);
+        assert_eq!(f.coverage_pct, 100);
+        assert!(f.covers_output);
+        apply_kde_geometry(&mut f, 0, 0, 0, 0, &outputs);
+        assert_eq!(f.coverage_pct, 0);
+    }
+
+    #[test]
+    fn legacy_sleep_maps_to_policy() {
+        let p = SleepPolicy::from_legacy("never", false);
+        assert_eq!(p.fullscreen, SaveMode::Normal);
+        let p = SleepPolicy::from_legacy("maximized", false);
+        assert_eq!(p.maximized, SaveMode::Pause);
+        let p = SleepPolicy::from_legacy("fullscreen", true);
+        assert_eq!(p.fullscreen, SaveMode::Pause);
+        assert_eq!(p.maximized, SaveMode::Pause);
+    }
+}
 
 #[cfg(test)]
 mod app_state_glue_tests {

@@ -573,6 +573,12 @@ pub enum Message {
     SettingsTab(usize),
     /// 设置页：开关「显示作者宣传图」（默认开；关掉 = 不显示、不联网。见 `Config::show_promo`）
     SetPromo(bool),
+    /// 省电策略矩阵：循环第 0..3 行（部分遮挡/最大化/全屏/锁屏）的动作
+    SleepPolicyCycle(usize),
+    /// 省电：低速模式帧率上限 ±delta
+    SleepLowFpsStep(i64),
+    /// 省电：部分遮挡面积阈值 ±delta（百分点）
+    SleepPartialPercentStep(i64),
     /// **音频分析跟哪一路输出**：`"default"` = 跟随系统默认，其余 = sink 名（内核按名字解析）。
     AudioSinkSet(String),
     /// 音频分析：重新枚举可用输出（拿不到列表时那个「重新枚举」按钮）
@@ -1204,7 +1210,7 @@ impl cosmic::Application for AppModel {
                 .and_then(|i| args.get(i + 1))
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(0)
-                .min(3),
+                .min(4),
             panel_bottom: args.contains(&"--panel-bottom"),
             settings_bottom: args.contains(&"--settings-bottom"),
             // --panel-scroll <像素>：截图时把面板滚到想看的那一段
@@ -2011,6 +2017,8 @@ impl cosmic::Application for AppModel {
                         if let Some(v) = self.music_vol {
                             native::request_async(native::cmd_set_volume(v));
                         }
+                        // 省电策略矩阵也补一次（内核无状态；显式策略会覆盖旧的 sleep 档位）
+                        self.push_sleep_policy("启动同步");
                         // ★ 2026-10-15：内核里**已经在播**的壁纸是权威 —— 启动同步**绝不**把它换掉。
                         // 这是真实困扰的修法：为装/装修复而重启内核时，桌面壁纸不该被 app
                         // "上次应用"那条换走（实测 X-Ray 测试场景被换成测试场景）。
@@ -2333,6 +2341,32 @@ impl cosmic::Application for AppModel {
             }
 
 
+            Message::SleepPolicyCycle(scene_idx) => {
+                let scene = config::SLEEP_SCENES[scene_idx.min(3)];
+                let cur = config::sleep_action_for(&self.config, scene);
+                let next = config::next_sleep_action(&cur).to_string();
+                match scene {
+                    "partial" => self.config.sleep_partial = next.clone(),
+                    "maximized" => self.config.sleep_maximized = next.clone(),
+                    "fullscreen" => self.config.sleep_fullscreen = next.clone(),
+                    "lock" => self.config.sleep_lock = next.clone(),
+                    _ => {}
+                }
+                self.write_config();
+                self.push_sleep_policy(&format!("设置页：{scene} → {next}"));
+            }
+            Message::SleepLowFpsStep(delta) => {
+                let v = config::clamp_sleep_low_fps(self.config.sleep_low_fps as i64 + delta);
+                self.config.sleep_low_fps = v;
+                self.write_config();
+                self.push_sleep_policy(&format!("设置页：低速帧率 → {v}"));
+            }
+            Message::SleepPartialPercentStep(delta) => {
+                let v = config::clamp_partial_percent(self.config.sleep_partial_percent as i64 + delta);
+                self.config.sleep_partial_percent = v;
+                self.write_config();
+                self.push_sleep_policy(&format!("设置页：部分遮挡阈值 → {v}%"));
+            }
             Message::RestartKernel => {
                 // 内核是 systemd 用户服务；界面只发一条 systemctl restart（阻塞约 1 秒）
                 match restart_native_kernel() {
@@ -3108,7 +3142,7 @@ impl cosmic::Application for AppModel {
             }
 
             Message::SettingsTab(i) => {
-                self.settings_tab = i.min(3);
+                self.settings_tab = i.min(4);
             }
 
             Message::ToggleColorPicker(key) => {
@@ -4742,6 +4776,28 @@ impl AppModel {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn write_config(&mut self) {
+        if let Some(ctx) = &self.config_ctx
+            && let Err(err) = self.config.write_entry(ctx)
+        {
+            self.error = Some(format!("写配置失败（这次改动不会持久化）：{err}"));
+        }
+    }
+
+    fn push_sleep_policy(&self, why: &str) {
+        let p = config::sleep_action_for(&self.config, "partial");
+        let m = config::sleep_action_for(&self.config, "maximized");
+        let f = config::sleep_action_for(&self.config, "fullscreen");
+        let l = config::sleep_action_for(&self.config, "lock");
+        let low_fps = config::clamp_sleep_low_fps(self.config.sleep_low_fps as i64);
+        let pct = config::clamp_partial_percent(self.config.sleep_partial_percent as i64);
+        let line = native::cmd_set_sleep_policy(&p, &m, &f, &l, low_fps, pct);
+        eprintln!("[省电] 下发策略（{why}）：partial={p} maximized={m} fullscreen={f} lock={l} low_fps={low_fps} partial%={pct}");
+        if !native::request_async(line) {
+            eprintln!("[省电] 内核未连上，策略等连上后再同步");
+        }
     }
 
     fn persist_automation(&mut self) {
@@ -9927,6 +9983,101 @@ impl AppModel {
         col.into()
     }
 
+    fn view_power_settings(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+        let mut col = widget::column::with_capacity(4).spacing(spacing.space_xs);
+        let mut matrix = widget::column::with_capacity(8).spacing(spacing.space_xs);
+        for (idx, scene) in config::SLEEP_SCENES.iter().enumerate() {
+            let action = config::sleep_action_for(&self.config, scene);
+            let label = config::sleep_action_label(&action);
+            let class = match action.as_str() {
+                "pause" | "terminate" => we_ui::filled_class(),
+                "low" => we_ui::gray_class(),
+                _ => we_ui::ghost_class(),
+            };
+            matrix = matrix.push(param_row(
+                config::sleep_scene_label(scene),
+                we_ui::icon_button(
+                    label,
+                    "media-playback-pause-symbolic",
+                    class,
+                    Message::SleepPolicyCycle(idx),
+                ),
+            ));
+        }
+        col = col.push(crate::ui::group_box("遮挡/锁屏模式", matrix));
+        col = col.push(we_ui::label(
+            "点按钮循环：正常 → 低速 → 暂停 → 终止。多个状态同时命中时优先级：锁屏 > 全屏 > 最大化 > 部分遮挡。\
+             部分遮挡需要窗口几何（COSMIC / KDE 支持；wlroots 协议不提供窗口几何，只能判断全屏/最大化）；\
+             锁屏通过 logind 的 LockedHint 每 2 秒检查（取决于锁屏器是否更新 logind）。\
+             终止 = 释放渲染/解码/表面资源，条件解除后自动重新拉起当前壁纸（重场景重新加载可能短暂黑屏）。",
+            11.0,
+            we_ui::ink_dim(),
+        ));
+
+        let low_fps = config::clamp_sleep_low_fps(self.config.sleep_low_fps as i64);
+        let mut low_row = widget::row::with_capacity(3)
+            .spacing(spacing.space_xxs)
+            .align_y(Alignment::Center)
+            .push(we_ui::icon_button(
+                "−1",
+                "list-remove-symbolic",
+                we_ui::gray_class(),
+                Message::SleepLowFpsStep(-1),
+            ))
+            .push(we_ui::label(format!("{low_fps} fps"), 12.0, we_ui::ink_text()))
+            .push(we_ui::icon_button(
+                "+1",
+                "list-add-symbolic",
+                we_ui::gray_class(),
+                Message::SleepLowFpsStep(1),
+            ));
+        let pct = config::clamp_partial_percent(self.config.sleep_partial_percent as i64);
+        let mut pct_row = widget::row::with_capacity(3)
+            .spacing(spacing.space_xxs)
+            .align_y(Alignment::Center)
+            .push(we_ui::icon_button(
+                "−5%",
+                "list-remove-symbolic",
+                we_ui::gray_class(),
+                Message::SleepPartialPercentStep(-5),
+            ))
+            .push(we_ui::label(format!("{pct}%"), 12.0, we_ui::ink_text()))
+            .push(we_ui::icon_button(
+                "+5%",
+                "list-add-symbolic",
+                we_ui::gray_class(),
+                Message::SleepPartialPercentStep(5),
+            ));
+        let mut params = widget::column::with_capacity(4).spacing(spacing.space_xs);
+        params = params.push(param_row("低速模式帧率上限", low_row.into()));
+        params = params.push(param_row("部分遮挡面积阈值", pct_row.into()));
+        col = col.push(crate::ui::group_box("低速与阈值", params));
+
+        if let Some(n) = self.native.as_ref() {
+            if !n.policy_state.is_empty() || !n.policy_mode.is_empty() {
+                let state = match n.policy_state.as_str() {
+                    "partial" => "部分遮挡",
+                    "maximized" => "最大化",
+                    "fullscreen" => "全屏",
+                    "lock" => "锁屏",
+                    _ => "无遮挡",
+                };
+                let mode = config::sleep_action_label(if n.policy_mode.is_empty() {
+                    "normal"
+                } else {
+                    n.policy_mode.as_str()
+                });
+                col = col.push(we_ui::label(
+                    format!("主屏内核当前状态：{state} → {mode}"),
+                    11.0,
+                    we_ui::ink_dim(),
+                ));
+            }
+        }
+        col.into()
+    }
+
     fn view_settings(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
         let (scale, effects, sleep) = config::effective(&self.config);
@@ -10015,14 +10166,10 @@ impl AppModel {
                 Message::PerfEffectsToggle,
             ),
         ));
-        perf = perf.push(param_row(
-            "睡眠策略",
-            we_ui::icon_button(
-                sleep_label(&sleep),
-                "media-playback-pause-symbolic",
-                we_ui::gray_class(),
-                Message::PerfSleepCycle,
-            ),
+        perf = perf.push(we_ui::label(
+            "遮挡/锁屏时的省电模式（正常/低速/暂停/终止）在「省电」标签页里按状态分别设置。",
+            11.0,
+            we_ui::ink_dim(),
         ));
         perf = perf.push(we_ui::label(
             "改哪一项只动哪一项；档位是**三项**（渲染尺寸/特效/睡眠）的一组预设，改过就显示「自定义」。",
@@ -10391,6 +10538,7 @@ impl AppModel {
                 .into(),
             2 => audio_card,
             3 => pointer_card,
+            4 => self.view_power_settings(),
             _ => perf_card,
         };
         let mut sc = widget::scrollable(

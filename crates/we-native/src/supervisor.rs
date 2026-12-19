@@ -404,6 +404,20 @@ impl Drop for Worker {
     }
 }
 
+/// 查询当前会话是否已锁屏（logind LockedHint，拿不到时保守返回 false）。
+fn session_locked() -> bool {
+    let sid = std::env::var("XDG_SESSION_ID").unwrap_or_else(|_| "self".to_string());
+    let out = match Command::new("loginctl")
+        .args(["show-session", &sid, "-p", "LockedHint", "--value"])
+        .output()
+    {
+        Ok(o) => o,
+        Err(_) => return false,
+    };
+    let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+    matches!(text.trim(), "yes" | "true" | "1")
+}
+
 // ── supervisor ────────────────────────────────────────────────────────────
 
 struct Supervisor {
@@ -417,6 +431,9 @@ struct Supervisor {
     last_spawn: HashMap<String, Instant>,
     last_probe: Instant,
     last_refresh: Instant,
+    policy_line: Option<String>,
+    locked: bool,
+    last_lock_check: Instant,
 }
 
 /// 主屏切换时需要重建哪些正在运行的 worker。
@@ -479,6 +496,9 @@ impl Supervisor {
             last_spawn: HashMap::new(),
             last_probe: Instant::now() - Duration::from_secs(10),
             last_refresh: Instant::now() - Duration::from_secs(10),
+            policy_line: None,
+            locked: false,
+            last_lock_check: Instant::now() - Duration::from_secs(10),
         }
     }
 
@@ -650,6 +670,18 @@ impl Supervisor {
             "[多屏] 输出 {name} → worker pid={pid}（{}）",
             if is_primary { "主屏" } else { "副屏" }
         );
+        // 下发当前省电策略与锁屏状态（新 worker 需要立刻知道矩阵）
+        if let Some(line) = self.policy_line.clone() {
+            if let Some(w) = self.workers.get(name) {
+                let _ = w.query(&line, STATUS_TIMEOUT);
+            }
+        }
+        if let Some(w) = self.workers.get(name) {
+            let _ = w.query(
+                &format!("{{\"cmd\":\"lock\",\"locked\":{}}}", self.locked),
+                STATUS_TIMEOUT,
+            );
+        }
         // 恢复该输出的分配（显式绑定优先，否则跟随 default）
         if let Some(a) = self.assignments.resolve(name) {
             let line = format!(
@@ -672,6 +704,19 @@ impl Supervisor {
     }
 
     fn tick(&mut self) {
+        // 0) 每 2 秒查一次 logind 锁屏状态；变化时广播给所有 worker。
+        if self.last_lock_check.elapsed() >= Duration::from_secs(2) {
+            self.last_lock_check = Instant::now();
+            let locked = session_locked();
+            if locked != self.locked {
+                self.locked = locked;
+                println!("[多屏] 锁屏状态 → {locked}");
+                self.broadcast_simple(
+                    &format!("{{\"cmd\":\"lock\",\"locked\":{locked}}}"),
+                    "lock",
+                );
+            }
+        }
         // 1) 清掉已退出的 worker（分配保留，下一轮按输出列表拉起）
         let dead: Vec<String> = self
             .workers
@@ -1020,6 +1065,19 @@ impl Supervisor {
                         false,
                     ),
                 }
+            }
+            Cmd::SetPolicy(policy) => {
+                self.policy_line = Some(raw_line.clone());
+                self.broadcast_simple(&raw_line, "sleep_policy");
+                (
+                    format!("{{\"ok\":true,\"policy\":{}}}", policy.as_json()),
+                    false,
+                )
+            }
+            Cmd::Lock { locked } => {
+                self.locked = locked;
+                self.broadcast_simple(&raw_line, "lock");
+                (format!("{{\"ok\":true,\"locked\":{locked}}}"), false)
             }
             Cmd::Unknown(c) if c == "unassign" => {
                 let target = serve::parse_target(&raw_line);

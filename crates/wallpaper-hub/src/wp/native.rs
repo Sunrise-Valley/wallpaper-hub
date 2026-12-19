@@ -78,6 +78,26 @@ pub fn cmd_set_fit(mode: &str) -> String {
     format!(r#"{{"cmd":"set","fit":"{}"}}"#, json_escape(mode))
 }
 
+/// 省电策略矩阵：4 种遮挡状态各自选 normal / low / pause / terminate。
+pub fn cmd_set_sleep_policy(
+    partial: &str,
+    maximized: &str,
+    fullscreen: &str,
+    lock: &str,
+    low_fps: u64,
+    partial_percent: u64,
+) -> String {
+    format!(
+        r#"{{"cmd":"sleep_policy","partial":"{}","maximized":"{}","fullscreen":"{}","lock":"{}","low_fps":{},"partial_percent":{}}}"#,
+        json_escape(partial),
+        json_escape(maximized),
+        json_escape(fullscreen),
+        json_escape(lock),
+        low_fps.clamp(1, 60),
+        partial_percent.clamp(1, 100)
+    )
+}
+
 // ── 鼠标位（鼠标驱动特效用）──────────────────────────────────────────────────
 //
 // `{"cmd":"mouse","x":..,"y":..}`：**屏幕归一化 `[0,1]`，y 从屏幕顶往下**。
@@ -462,6 +482,9 @@ pub struct Status {
     pub pointer_bound: bool,
     /// 多屏：supervisor 回报的逐屏状态（旧单屏内核/旧状态没有 `screens` ⇒ 空）。
     pub screens: Vec<ScreenStatus>,
+    /// 省电策略当前命中的遮挡状态 / 动作（旧内核没有 ⇒ 空串）
+    pub policy_state: String,
+    pub policy_mode: String,
 }
 
 /// 多屏状态里的一块屏幕（`status.screens[]`）。
@@ -564,6 +587,8 @@ impl Status {
             mouse_motion: get_num(json, "mouse_motion").unwrap_or(0.0) as u64,
             pointer_bound: get_bool(json, "pointer_bound"),
             screens: parse_screens(json),
+            policy_state: raw_value(json, "policy_state").unwrap_or_default(),
+            policy_mode: raw_value(json, "policy_mode").unwrap_or_default(),
         })
     }
 }

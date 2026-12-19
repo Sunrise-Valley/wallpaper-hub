@@ -93,6 +93,14 @@ pub struct Config {
     /// 写法与筛选值一致（`key=1|0` 一行一条），**只存与默认值不同的键** ⇒
     /// 用户亲手折过的重启后仍然折着，没动过的跟着默认（现在全是展开，见 `Group::expanded`）。
     pub workshop_fold: Vec<String>,
+    /// 省电策略矩阵：部分遮挡 / 最大化 / 全屏 / 锁屏 → normal / low / pause / terminate
+    pub sleep_partial: String,
+    pub sleep_maximized: String,
+    pub sleep_fullscreen: String,
+    pub sleep_lock: String,
+    /// 低速模式帧率上限与部分遮挡面积阈值（%）
+    pub sleep_low_fps: u64,
+    pub sleep_partial_percent: u64,
 }
 
 /// 手写 `Default`（**不能**再 derive）：`show_promo` 的默认值要是 `true`
@@ -121,6 +129,12 @@ impl Default for Config {
             // 一进工坊页只剩「仅显示」一行 —— 用户 2026-10-22 明确要求默认展开）。
             workshop_filter_state: Vec::new(),
             workshop_fold: Vec::new(),
+            sleep_partial: "normal".into(),
+            sleep_maximized: "normal".into(),
+            sleep_fullscreen: "pause".into(),
+            sleep_lock: "pause".into(),
+            sleep_low_fps: 5,
+            sleep_partial_percent: 30,
         }
     }
 }
@@ -512,4 +526,60 @@ mod tests {
         assert_eq!(preset_for(&scale, &effects, &sleep), Some("balanced"));
     }
 
+}
+
+// ── 省电策略矩阵（Hub 设置页「省电」子页）────────────────────────────────────
+pub const SLEEP_SCENES: [&str; 4] = ["partial", "maximized", "fullscreen", "lock"];
+pub const SLEEP_ACTIONS: [&str; 4] = ["normal", "low", "pause", "terminate"];
+
+pub fn sleep_scene_label(scene: &str) -> &'static str {
+    match scene {
+        "partial" => "部分遮挡",
+        "maximized" => "最大化窗口",
+        "fullscreen" => "全屏窗口",
+        "lock" => "锁定屏幕",
+        _ => "省电",
+    }
+}
+
+pub fn sleep_action_label(action: &str) -> &'static str {
+    match action {
+        "normal" => "正常",
+        "low" => "低速",
+        "pause" => "暂停",
+        "terminate" => "终止",
+        _ => "暂停",
+    }
+}
+
+pub fn normalize_sleep_action(action: &str, default: &str) -> String {
+    if SLEEP_ACTIONS.contains(&action) {
+        action.to_string()
+    } else {
+        default.to_string()
+    }
+}
+
+pub fn next_sleep_action(action: &str) -> &'static str {
+    let idx = SLEEP_ACTIONS.iter().position(|a| *a == action).unwrap_or(0);
+    SLEEP_ACTIONS[(idx + 1) % SLEEP_ACTIONS.len()]
+}
+
+pub fn clamp_sleep_low_fps(v: i64) -> u64 {
+    v.clamp(1, 60) as u64
+}
+
+pub fn clamp_partial_percent(v: i64) -> u64 {
+    v.clamp(1, 100) as u64
+}
+
+pub fn sleep_action_for(cfg: &Config, scene: &str) -> String {
+    let (value, default) = match scene {
+        "partial" => (&cfg.sleep_partial, "normal"),
+        "maximized" => (&cfg.sleep_maximized, "normal"),
+        "fullscreen" => (&cfg.sleep_fullscreen, "pause"),
+        "lock" => (&cfg.sleep_lock, "pause"),
+        _ => (&cfg.sleep_fullscreen, "pause"),
+    };
+    normalize_sleep_action(value, default)
 }
