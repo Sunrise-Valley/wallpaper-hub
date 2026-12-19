@@ -126,8 +126,9 @@ systemctl --user enable --now wallpaper-hub.service
 
 - 测试样本有限，不保证所有工坊壁纸完全还原；有问题请带工坊 id 提 issue。
 - 仅 Wayland；GNOME 只能使用 hub 界面，X11 不支持。
-- 多显示器：图片壁纸会铺到所有输出；scene / video 目前只在第一个输出渲染，
-  多输出同步、逐输出壁纸和逐输出遮挡休眠尚未实现。
+- 多显示器：支持「复制到所有屏幕」默认行为与逐屏独立壁纸（`status.screens` /
+  控制面 `outputs` 目标），每块输出独立渲染、独立配速和遮挡休眠；跨屏拼接（span）、
+  逐屏独立属性覆盖尚未实现；场景/视频声音只由主屏输出播放。
 - 部分场景会引用引擎内置 shader / model。项目不打包这些资产，也不会自动读取某个
   安装目录；需要时用 `WE_ASSETS_DIR` 指向你有权使用的目录。通过 systemd 服务运行时，
   把 `WE_ASSETS_DIR=...` 写进 `~/.config/wallpaper-hub/kernel.env`（unit 会读取这个

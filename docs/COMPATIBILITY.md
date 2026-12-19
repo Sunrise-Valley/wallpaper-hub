@@ -44,10 +44,14 @@ live wallpaper feature as unsupported.
 
 - The tray uses StatusNotifierItem. KDE supports it natively; GNOME needs the
   AppIndicator extension.
-- Multi-output: one background layer is created per output, but scene and video
-  rendering currently targets the first output only (image wallpapers are drawn on
-  every output). Per-output wallpapers, per-output occlusion sleep and per-output
-  pointer mapping are not implemented yet.
+- Multi-output: the kernel supervisor runs one single-output worker per connected
+  output. Applying a wallpaper without a target copies it to every screen (and stores
+  it as the default for newly connected screens); per-screen assignments are stored in
+  `~/.local/share/wallpaper-hub/screen_assignments.json`. Each output has its own
+  renderer, frame pacing and occlusion sleep. Spanning one wallpaper across screens is
+  not implemented. Scene/video audio plays from the primary output only; non-primary
+  outputs use `wl_pointer` for pointer-driven effects (the global cursor session is
+  attached to the primary output).
 - The mini properties panel and “activate window” path are most complete on COSMIC.
 - Multi-output, fractional scaling and hot-plug behaviour depend on the compositor.
 

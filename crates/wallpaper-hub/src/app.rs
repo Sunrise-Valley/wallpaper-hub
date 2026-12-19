@@ -444,6 +444,12 @@ pub enum Message {
     PointerToCenter,
     Refresh,
     Apply(String),
+    /// 只把某条壁纸应用到指定屏幕（`(id, screen_name)`）
+    ApplyTo(String, String),
+    /// 让某块屏幕取消独立绑定、回到「跟随默认」
+    ScreenUnassign(String),
+    /// 把某块屏幕当前播放的壁纸复制到所有屏幕
+    ScreenCopyAll(String),
     /// 诊断：窗口事件（`WPHUB_WIN_EVENTS=1` 才订阅）——用来确认"事件循环为什么返回"
     WinEvent(String),
     /// 诊断：指针按下/抬起及其**控件本地坐标**（`WPHUB_TRACE_MSG=1` 才订阅）
@@ -665,6 +671,9 @@ fn msg_name(m: &Message) -> &'static str {
     match m {
         Message::Select(_) => "Select",
         Message::Apply(_) => "Apply",
+        Message::ApplyTo(..) => "ApplyTo",
+        Message::ScreenUnassign(_) => "ScreenUnassign",
+        Message::ScreenCopyAll(_) => "ScreenCopyAll",
         Message::Deselect => "Deselect",
         Message::PropNum(..) => "PropNum",
         Message::PropBool(..) => "PropBool",
@@ -1903,8 +1912,26 @@ impl cosmic::Application for AppModel {
                     true if !self.perf_synced => {
                         // 帧率按**这条场景**算（逐场景表 → 默认 60），再不是一把全局的尺；
                         // 日志里会写明来源。三项（尺寸/特效/睡眠）仍是全局偏好。
-                        let sid = self.current_scene_id();
-                        self.push_scene_perf(sid.as_deref(), "启动同步");
+                        // 多屏：逐屏按该屏正在播的壁纸下发（不同屏幕可以播不同壁纸/帧率）。
+                        let screens_now: Vec<native::ScreenStatus> = self
+                            .native
+                            .as_ref()
+                            .map(|s| s.screens.clone())
+                            .unwrap_or_default();
+                        if screens_now.is_empty() {
+                            let sid = self.current_scene_id();
+                            self.push_scene_perf(sid.as_deref(), "启动同步");
+                        } else {
+                            for s in screens_now.iter().filter(|s| s.ok && !s.path.is_empty()) {
+                                let id = self.wallpaper_id_for_path(&s.path);
+                                let outs = vec![s.name.clone()];
+                                self.push_scene_perf_to(
+                                    id.as_deref(),
+                                    Some(&outs),
+                                    &format!("启动同步（屏幕 {}）", s.name),
+                                );
+                            }
+                        }
                         // 取景模式也补一次：它是几何设置（跟四项分开存），内核重启后同样得知道
                         let fit = if self.config.fit_mode.is_empty() {
                             "cover".to_string()
@@ -1960,46 +1987,70 @@ impl cosmic::Application for AppModel {
                         // （内核是权威 —— 与上面"不换掉在播的那条"同一条事实），
                         // 内核没在播时才退回 `native_last`（启动参数刚下发的那条）；
                         // 都没有才用旧的全局值。此后切壁纸/拖滑块仍走即时下发（见 `set_color`）。
-                        let color_id = self
-                            .playing_id()
-                            .or_else(|| {
-                                self.native_last
-                                    .as_ref()
-                                    .and_then(|(_, path)| self.wallpaper_id_for_path(path))
-                            });
-                        let col = match &color_id {
-                            Some(id) => config::color_for_id(&self.config, id).to_string(),
-                            None => config::color_default(&self.config).to_string(),
-                        };
-                        let who = color_id.clone().unwrap_or_else(|| "(全局)".into());
-                        self.push_color(&col, &format!("启动同步（这条壁纸 {who} 的色彩）"));
+                        let screens_for_color: Vec<native::ScreenStatus> = self
+                            .native
+                            .as_ref()
+                            .map(|s| s.screens.clone())
+                            .unwrap_or_default();
+                        if !screens_for_color.is_empty() {
+                            for s in screens_for_color.iter().filter(|s| s.ok && !s.path.is_empty()) {
+                                let id = self.wallpaper_id_for_path(&s.path);
+                                let col = match &id {
+                                    Some(id) => config::color_for_id(&self.config, id).to_string(),
+                                    None => config::color_default(&self.config).to_string(),
+                                };
+                                let outs = vec![s.name.clone()];
+                                self.push_color_to(
+                                    &col,
+                                    Some(&outs),
+                                    &format!("启动同步（屏幕 {} 的色彩）", s.name),
+                                );
+                            }
+                        } else {
+                            let color_id = self
+                                .playing_id()
+                                .or_else(|| {
+                                    self.native_last
+                                        .as_ref()
+                                        .and_then(|(_, path)| self.wallpaper_id_for_path(path))
+                                });
+                            let col = match &color_id {
+                                Some(id) => config::color_for_id(&self.config, id).to_string(),
+                                None => config::color_default(&self.config).to_string(),
+                            };
+                            let who = color_id.clone().unwrap_or_else(|| "(全局)".into());
+                            self.push_color(&col, &format!("启动同步（这条壁纸 {who} 的色彩）"));
+                        }
                         // ★ 2026-10-12：**属性覆盖表**同理 —— 内核重启后覆盖表是空的，而界面存了一份
                         // （`prop_overrides.json`）⇒ 把"正在播放那张"的整套属性重发一次
                         // （`clear=true`：先清空再写，避免上一张的属性残留）。这样"界面显示的状态"
                         // 与"屏幕上实际的状态"始终一致；此后每次改动仍走即时下发（见 `set_prop`）。
-                        let playing_path = self
+                        // 多屏：按每块屏幕当前在播的壁纸分别下发（只发给对应屏幕，避免互相覆盖）。
+                        let screens: Vec<native::ScreenStatus> = self
                             .native
                             .as_ref()
-                            .map(|s| s.path.clone())
+                            .map(|s| s.screens.clone())
                             .unwrap_or_default();
-                        if !playing_path.is_empty() {
-                            let mut sent: Vec<(String, String)> = Vec::new();
-                            for (id, m) in &self.prop_edits {
-                                let dir = self
-                                    .wallpapers
-                                    .iter()
-                                    .find(|w| w.id == *id)
-                                    .and_then(native::entry_dir);
-                                if let Some(dir) = dir
-                                    && native::playing_matches_dir(&playing_path, &dir)
-                                {
-                                    sent = m
-                                        .iter()
-                                        .map(|(k, v)| (k.clone(), native::value_str(v)))
-                                        .collect();
-                                }
+                        if screens.is_empty() {
+                            let playing_path = self
+                                .native
+                                .as_ref()
+                                .map(|s| s.path.clone())
+                                .unwrap_or_default();
+                            if !playing_path.is_empty() {
+                                let sent = self.props_for_playing_path(&playing_path);
+                                let _ = native::request_async(native::cmd_set_props(&sent, true));
                             }
-                            let _ = native::request_async(native::cmd_set_props(&sent, true));
+                        } else {
+                            for s in screens.iter().filter(|s| s.ok && !s.path.is_empty()) {
+                                let sent = self.props_for_playing_path(&s.path);
+                                let outs = vec![s.name.clone()];
+                                let _ = native::request_async(native::cmd_set_props_to(
+                                    &sent,
+                                    true,
+                                    Some(&outs),
+                                ));
+                            }
                         }
                     }
                     true => {}
@@ -2252,6 +2303,51 @@ impl cosmic::Application for AppModel {
                         "当前没有启用自研内核后台（设置里的「自研内核」是关的）⇒ 点了不会切壁纸"
                             .into(),
                     );
+                }
+            }
+
+            Message::ApplyTo(id, screen) => {
+                if self.backend_native {
+                    eprintln!("[apply] 仅应用到屏幕 {screen} id={id}");
+                    self.apply_native_to(&id, &screen);
+                } else {
+                    self.error = Some("当前没有启用自研内核后台 ⇒ 不能应用到屏幕".into());
+                }
+            }
+
+            Message::ScreenUnassign(screen) => {
+                let ok = native::request_async(native::cmd_unassign(&[screen.clone()]));
+                self.native_note = Some(if ok {
+                    format!("屏幕 {screen} 已恢复跟随默认")
+                } else {
+                    "内核没连上，无法修改屏幕绑定".into()
+                });
+            }
+
+            Message::ScreenCopyAll(screen) => {
+                let picked = self.native.as_ref().and_then(|n| {
+                    n.screens
+                        .iter()
+                        .find(|s| s.name == screen && s.ok && s.kind != "none" && !s.path.is_empty())
+                        .map(|s| (s.kind.clone(), s.path.clone()))
+                });
+                match picked {
+                    Some((kind, path)) => {
+                        if let Some(id) = self.wallpaper_id_for_path(&path) {
+                            self.apply_native(&id);
+                            self.native_note = Some(format!("已把 {screen} 的壁纸复制到所有屏幕"));
+                        } else {
+                            let ok = native::request_async(native::cmd_apply(&kind, &path));
+                            self.native_note = Some(if ok {
+                                format!("已把 {screen} 的壁纸复制到所有屏幕")
+                            } else {
+                                "内核没连上执行复制".into()
+                            });
+                        }
+                    }
+                    None => {
+                        self.native_note = Some(format!("屏幕 {screen} 当前没有正在播放的壁纸"));
+                    }
                 }
             }
 
@@ -2799,13 +2895,25 @@ impl cosmic::Application for AppModel {
                             .find(|w| w.id == parent)
                             .and_then(native::entry_dir);
                         if let Some(dir) = dir {
-                            let playing = self
+                            let targets = self
                                 .native
                                 .as_ref()
-                                .map(|s| s.path.clone())
-                                .unwrap_or_default();
-                            if native::playing_matches_dir(&playing, &dir) {
-                                self.apply_native(&parent);
+                                .and_then(|n| n.screens_playing_dir(&dir));
+                            match targets {
+                                Some(list) if !list.is_empty() => {
+                                    self.apply_native_outputs(&parent, Some(&list));
+                                }
+                                Some(_) => {}
+                                None => {
+                                    let playing = self
+                                        .native
+                                        .as_ref()
+                                        .map(|s| s.path.clone())
+                                        .unwrap_or_default();
+                                    if native::playing_matches_dir(&playing, &dir) {
+                                        self.apply_native(&parent);
+                                    }
+                                }
                             }
                         }
                     }
@@ -3032,12 +3140,29 @@ impl cosmic::Application for AppModel {
                         .find(|w| w.id == id)
                         .and_then(native::entry_dir)
                     {
-                        let playing = self.native.as_ref().map(|s| s.path.clone()).unwrap_or_default();
-                        if native::playing_matches_dir(&playing, &dir) {
+                        let targets = self
+                            .native
+                            .as_ref()
+                            .and_then(|n| n.screens_playing_dir(&dir));
+                        let send_to: Option<Option<Vec<String>>> = match &targets {
+                            Some(list) if !list.is_empty() => Some(Some(list.clone())),
+                            Some(_) => None,
+                            None => {
+                                let playing =
+                                    self.native.as_ref().map(|s| s.path.clone()).unwrap_or_default();
+                                if native::playing_matches_dir(&playing, &dir) {
+                                    Some(None)
+                                } else {
+                                    None
+                                }
+                            }
+                        };
+                        if let Some(outs) = send_to {
                             for p in &props {
-                                let _ = native::request_async(native::cmd_set_prop(
+                                let _ = native::request_async(native::cmd_set_prop_to(
                                     &p.key,
                                     &native::value_str(&p.value),
+                                    outs.as_deref(),
                                 ));
                             }
                         }
@@ -3543,6 +3668,16 @@ impl AppModel {
     /// 帧率在这一处解析：壁纸目录的 `.wallpaper-hub.json` → 设置页全局默认。
     /// 没有第二张表、没有自适应回写；日志必须写明来源，方便对账。
     fn push_scene_perf(&mut self, id: Option<&str>, why: &str) {
+        self.push_scene_perf_to(id, None, why);
+    }
+
+    /// 带目标屏幕的 fps/档位下发（`outputs=None` = 所有屏幕）。
+    fn push_scene_perf_to(
+        &mut self,
+        id: Option<&str>,
+        outputs: Option<&[String]>,
+        why: &str,
+    ) {
         let (scale, effects, sleep) = config::effective(&self.config);
         let (fps, src) = self.fps_for(id);
         let scene = id.unwrap_or("(无场景)");
@@ -3552,18 +3687,47 @@ impl AppModel {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "(无)".into());
         eprintln!(
-            "[控制面] 下发 fps={fps}（来源={} · 文件={file}）· 场景={scene} · scale={scale} effects={effects} sleep={sleep} · {why}",
-            src.label()
+            "[控制面] 下发 fps={fps}（来源={} · 文件={file}）· 场景={scene} · scale={scale} effects={effects} sleep={sleep} · 目标={:?} · {why}",
+            src.label(),
+            outputs
         );
         self.fps_last = Some((fps, src));
         let note = format!("{why} → {}（{}）", config::fps_label(fps, src), src.label());
-        if native::request_async(native::cmd_set(fps, &scale, &effects, &sleep)) {
+        if native::request_async(native::cmd_set_to(
+            fps, &scale, &effects, &sleep, outputs,
+        )) {
             self.perf_synced = true;
             self.native_note = Some(note);
         } else {
             self.perf_synced = false;
             self.native_note = Some(format!("{note}（内核没连上，等它就绪后自动补发）"));
         }
+    }
+
+    /// 某条壁纸正在哪些屏幕播放；`None` = 旧单屏/无 screens 信息（沿用全局语义）。
+    fn screens_for_wallpaper(&self, id: &str) -> Option<Vec<String>> {
+        let dir = self.wallpaper_dir(id)?;
+        self.native.as_ref().and_then(|n| n.screens_playing_dir(&dir))
+    }
+
+    /// 某条屏幕播放路径对应的整套属性覆盖（启动同步用；没匹配上就是空表）。
+    fn props_for_playing_path(&self, playing_path: &str) -> Vec<(String, String)> {
+        for (id, m) in &self.prop_edits {
+            let dir = self
+                .wallpapers
+                .iter()
+                .find(|w| w.id == *id)
+                .and_then(native::entry_dir);
+            if let Some(dir) = dir
+                && native::playing_matches_dir(playing_path, &dir)
+            {
+                return m
+                    .iter()
+                    .map(|(k, v)| (k.clone(), native::value_str(v)))
+                    .collect();
+            }
+        }
+        Vec::new()
     }
 
     /// 用户给**这条壁纸**设帧率：写壁纸目录的 `.wallpaper-hub.json`（此刻才创建），
@@ -3586,15 +3750,21 @@ impl AppModel {
                     config::FPS_MAX,
                     wallpaper_prefs::path(&dir).display()
                 );
-                let playing = self.playing_id().as_deref() == Some(id.as_str())
-                    || self
-                        .native_last
-                        .as_ref()
-                        .and_then(|(_, p)| self.wallpaper_id_for_path(p))
-                        .as_deref()
-                        == Some(id.as_str());
+                let targets = self.screens_for_wallpaper(&id);
+                let playing = match &targets {
+                    Some(v) => !v.is_empty(),
+                    None => {
+                        self.playing_id().as_deref() == Some(id.as_str())
+                            || self
+                                .native_last
+                                .as_ref()
+                                .and_then(|(_, p)| self.wallpaper_id_for_path(p))
+                                .as_deref()
+                                == Some(id.as_str())
+                    }
+                };
                 if playing {
-                    self.push_scene_perf(Some(&id), why);
+                    self.push_scene_perf_to(Some(&id), targets.as_deref(), why);
                 } else {
                     self.native_note = Some(format!(
                         "{id} 帧率已保存为 {v} fps（应用这条壁纸时生效）"
@@ -3622,8 +3792,13 @@ impl AppModel {
                     "[壁纸配置] {id} 恢复全局默认（删除 fps 覆盖：{}）· {why}",
                     wallpaper_prefs::path(&dir).display()
                 );
-                if self.playing_id().as_deref() == Some(id.as_str()) {
-                    self.push_scene_perf(Some(&id), why);
+                let targets = self.screens_for_wallpaper(&id);
+                let playing = match &targets {
+                    Some(v) => !v.is_empty(),
+                    None => self.playing_id().as_deref() == Some(id.as_str()),
+                };
+                if playing {
+                    self.push_scene_perf_to(Some(&id), targets.as_deref(), why);
                 }
             }
             Ok(false) => {
@@ -4000,11 +4175,34 @@ impl AppModel {
                 .iter()
                 .find(|w| w.id == id)
                 .and_then(native::entry_dir);
-            let playing_path = self.native.as_ref().map(|s| s.path.clone()).unwrap_or_default();
-            if let Some(dir) = dir
-                && native::playing_matches_dir(&playing_path, &dir)
-            {
-                let _ = native::request_async(native::cmd_set_prop(key, &native::value_str(&value)));
+            if let Some(dir) = dir {
+                let targets = self
+                    .native
+                    .as_ref()
+                    .and_then(|n| n.screens_playing_dir(&dir));
+                match &targets {
+                    Some(list) if !list.is_empty() => {
+                        let _ = native::request_async(native::cmd_set_prop_to(
+                            key,
+                            &native::value_str(&value),
+                            Some(list),
+                        ));
+                    }
+                    Some(_) => {}
+                    None => {
+                        let playing_path = self
+                            .native
+                            .as_ref()
+                            .map(|s| s.path.clone())
+                            .unwrap_or_default();
+                        if native::playing_matches_dir(&playing_path, &dir) {
+                            let _ = native::request_async(native::cmd_set_prop(
+                                key,
+                                &native::value_str(&value),
+                            ));
+                        }
+                    }
+                }
             }
         }
     }
@@ -4049,9 +4247,14 @@ impl AppModel {
             self.color_persist_last = Some(now);
         }
         // 即时下发：**只有正在播的那条**才需要 —— 与 `set_prop` 同一条规矩。
-        // 改的不是在播的那条时只落盘，等切到它时由 `Message::Apply` 带上。
-        if self.playing_id().as_deref() == Some(who.as_str()) {
-            self.push_color(&s, &format!("调色 · {who}"));
+        // 多屏时只发给正在播这条壁纸的屏幕（不同屏幕可以播不同壁纸、各有各的色彩）。
+        let targets = self.screens_for_wallpaper(&who);
+        let playing = match &targets {
+            Some(v) => !v.is_empty(),
+            None => self.playing_id().as_deref() == Some(who.as_str()),
+        };
+        if playing {
+            self.push_color_to(&s, targets.as_deref(), &format!("调色 · {who}"));
         } else {
             eprintln!("[控制面] set-color 只落盘（{who} 不是正在播的那条；值 {s}，切到它时下发）");
         }
@@ -4098,8 +4301,12 @@ impl AppModel {
     /// 的控制面日志里（标识 `[控制面]`，和内核自己的日志同一批格式）。配合截图（画面真的变了）
     /// 一起看才算完整证据链。
     fn push_color(&mut self, col: &str, why: &str) {
-        eprintln!("[控制面] set-color 值={col} · {why}");
-        native::request_async(native::cmd_set_color(col));
+        self.push_color_to(col, None, why);
+    }
+
+    fn push_color_to(&mut self, col: &str, outputs: Option<&[String]>, why: &str) {
+        eprintln!("[控制面] set-color 值={col} · 目标={outputs:?} · {why}");
+        native::request_async(native::cmd_set_color_to(col, outputs));
     }
 
     /// 内核**现在正在播**的那条壁纸的 id（拿 `status.path` 去比对每条壁纸的目录）。
@@ -4131,6 +4338,16 @@ impl AppModel {
     /// ③ **这条壁纸自己的画面色彩**（分槽）—— 内核那层色彩是一趟**全局** shader，
     /// 不跟着换就会把上一条的偏色带到这一条身上（这正是用户要修的问题）。
     fn apply_native(&mut self, id: &str) {
+        self.apply_native_outputs(id, None);
+    }
+
+    /// 只把这条壁纸应用到某一块屏幕。
+    fn apply_native_to(&mut self, id: &str, screen: &str) {
+        let targets = vec![screen.to_string()];
+        self.apply_native_outputs(id, Some(&targets));
+    }
+
+    fn apply_native_outputs(&mut self, id: &str, outputs: Option<&[String]>) {
         let picked = self
             .wallpapers
             .iter()
@@ -4139,10 +4356,15 @@ impl AppModel {
         match picked {
             Some((kind, path)) => {
                 let p = path.to_string_lossy().into_owned();
-                self.native_last = Some((kind.as_str().to_string(), p.clone()));
-                let ok = native::request_async(native::cmd_apply(kind.as_str(), &p));
+                if outputs.is_none() {
+                    self.native_last = Some((kind.as_str().to_string(), p.clone()));
+                }
+                let ok = native::request_async(native::cmd_apply_to(kind.as_str(), &p, outputs));
                 self.native_note = Some(if ok {
-                    format!("内核: 正在下发 {p}")
+                    match outputs {
+                        Some(list) => format!("内核: 正在下发 {p} → {}", list.join(", ")),
+                        None => format!("内核: 正在下发 {p}"),
+                    }
                 } else {
                     "内核: 后台未就绪（没在 --serve？）".into()
                 });
@@ -4156,13 +4378,15 @@ impl AppModel {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let _ = native::request_async(native::cmd_set_props(&props, true));
+                    let _ = native::request_async(native::cmd_set_props_to(
+                        &props, true, outputs,
+                    ));
                     let col = config::color_for_id(&self.config, id).to_string();
-                    self.push_color(&col, &format!("切换壁纸 {id}"));
+                    self.push_color_to(&col, outputs, &format!("切换壁纸 {id}"));
                     // ★ 2026-10-14：**这条场景自己的帧率**也要跟着切。内核的 fps 是**全局运行态**
                     // （`set` 只改字段、不重建），不重发就会把上一条的帧率带到这一条身上 ——
                     // 重场景 30 / 轻场景 60 就是靠这一下发成立的。来源写进那行日志。
-                    self.push_scene_perf(Some(id), &format!("应用壁纸 {id}"));
+                    self.push_scene_perf_to(Some(id), outputs, &format!("应用壁纸 {id}"));
                 } else {
                     self.error = Some("下发内核指令失败：后台没在跑".into());
                 }
@@ -5966,12 +6190,34 @@ impl AppModel {
         col = col.push(widget::container(chips).width(Length::Fill).align_x(Horizontal::Center));
 
         // 4) 动作：桌面版是逐行通栏按钮（4px 间距）。
+        let multi_screen = self.native.as_ref().is_some_and(|n| {
+            n.screens.iter().filter(|s| !s.name.is_empty()).count() > 1
+        });
         col = col.push(we_ui::wide_button(
-            "应用",
+            if multi_screen { "应用（所有屏幕）" } else { "应用" },
             "media-playback-start-symbolic",
             we_ui::filled_class(),
             Message::Apply(id.clone()),
         ));
+        if let Some(n) = self.native.as_ref() {
+            let screen_names: Vec<String> = n
+                .screens
+                .iter()
+                .filter(|s| !s.name.is_empty())
+                .map(|s| s.name.clone())
+                .collect();
+            if screen_names.len() > 1 {
+                col = col.push(we_ui::section("应用到单个屏幕"));
+                for name in screen_names {
+                    col = col.push(we_ui::wide_button(
+                        format!("仅 {name}"),
+                        "video-display-symbolic",
+                        we_ui::gray_class(),
+                        Message::ApplyTo(id.clone(), name),
+                    ));
+                }
+            }
+        }
         col = col.push(we_ui::wide_button(
             "打开目录",
             "folder-symbolic",
@@ -8851,8 +9097,88 @@ impl AppModel {
         ));
         let pointer_card = crate::ui::group_box("指针", pointer);
 
+        // ── 显示器（多屏独立绑定 / 跟随默认 / 复制到全部）──────────────────────
+        let mut screens_col = widget::column::with_capacity(10).spacing(spacing.space_xs);
+        let screens: Vec<native::ScreenStatus> = self
+            .native
+            .as_ref()
+            .map(|n| n.screens.clone())
+            .unwrap_or_default();
+        if screens.is_empty() {
+            screens_col = screens_col.push(we_ui::label(
+                "没有已连接的屏幕信息（内核未连上，或旧版单屏内核）",
+                12.0,
+                we_ui::ink_dim(),
+            ));
+        } else {
+            for s in &screens {
+                let kind = match s.kind.as_str() {
+                    "scene" => "场景",
+                    "video" => "视频",
+                    "image" => "图片",
+                    _ => "空闲",
+                };
+                let state = if !s.ok {
+                    format!("错误：{}", s.error)
+                } else {
+                    let play = if s.playing {
+                        "播放中"
+                    } else if s.user_paused {
+                        "已暂停"
+                    } else if s.suppressed {
+                        "遮挡休眠"
+                    } else {
+                        "空闲"
+                    };
+                    let file = Path::new(&s.path)
+                        .file_name()
+                        .and_then(|x| x.to_str())
+                        .filter(|_| !s.path.is_empty())
+                        .map(|x| format!(" · {x}"))
+                        .unwrap_or_default();
+                    format!("{kind} · {play} · {:.1} fps（目标 {}）{file}", s.eff_fps, s.fps)
+                };
+                let mut row = widget::row::with_capacity(5)
+                    .spacing(8.0)
+                    .align_y(Alignment::Center);
+                row = row.push(we_ui::label(s.name.clone(), 12.5, we_ui::ink_text()));
+                row = row.push(we_ui::label(
+                    if s.assignment == "explicit" { "独立" } else { "跟随默认" },
+                    10.5,
+                    we_ui::ink_dim(),
+                ));
+                row = row.push(
+                    widget::container(we_ui::label(state, 11.0, we_ui::ink_dim()))
+                        .width(Length::Fill),
+                );
+                row = row.push(we_ui::icon_button(
+                    "跟随默认",
+                    "go-home-symbolic",
+                    we_ui::gray_class(),
+                    Message::ScreenUnassign(s.name.clone()),
+                ));
+                if s.ok && s.kind != "none" && !s.path.is_empty() {
+                    row = row.push(we_ui::icon_button(
+                        "复制到全部",
+                        "edit-copy-symbolic",
+                        we_ui::gray_class(),
+                        Message::ScreenCopyAll(s.name.clone()),
+                    ));
+                }
+                screens_col = screens_col.push(row);
+            }
+        }
+        screens_col = screens_col.push(we_ui::label(
+            "在壁纸详情面板点「应用（所有屏幕）」会把壁纸复制到所有屏幕；\
+             点多块屏幕时出现的「仅 <屏幕名>」可给单独一块屏幕设壁纸。",
+            11.0,
+            we_ui::ink_dim(),
+        ));
+        let screens_card = crate::ui::group_box("显示器", screens_col);
+
         let active: Element<_> = match self.settings_tab {
-            1 => widget::column::with_capacity(2)
+            1 => widget::column::with_capacity(3)
+                .push(screens_card)
                 .push(app_card)
                 .push(dl_card)
                 .spacing(8.0)

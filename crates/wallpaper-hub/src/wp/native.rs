@@ -217,6 +217,69 @@ pub fn cmd_apply(kind: &str, path: &str) -> String {
     )
 }
 
+fn outputs_json(outputs: &[String]) -> String {
+    let body: Vec<String> = outputs
+        .iter()
+        .map(|s| format!("\"{}\"", json_escape(s)))
+        .collect();
+    format!("[{}]", body.join(","))
+}
+
+fn outputs_suffix(outputs: Option<&[String]>) -> String {
+    match outputs {
+        Some(list) if !list.is_empty() => format!(r#","outputs":{}"#, outputs_json(list)),
+        _ => String::new(),
+    }
+}
+
+/// 应用到指定屏幕（`outputs=None` = 所有屏幕/复制，与 [`cmd_apply`] 相同）。
+pub fn cmd_apply_to(kind: &str, path: &str, outputs: Option<&[String]>) -> String {
+    match outputs {
+        Some(list) if !list.is_empty() => format!(
+            r#"{{"cmd":"apply","kind":"{}","path":"{}","outputs":{}}}"#,
+            json_escape(kind),
+            json_escape(path),
+            outputs_json(list)
+        ),
+        _ => cmd_apply(kind, path),
+    }
+}
+
+/// 让某块屏幕取消独立绑定、回到“跟随默认”（没有默认时空闲）。
+pub fn cmd_unassign(outputs: &[String]) -> String {
+    if outputs.is_empty() {
+        r#"{"cmd":"unassign","outputs":"all"}"#.to_string()
+    } else {
+        format!(
+            r#"{{"cmd":"unassign","outputs":{}}}"#,
+            outputs_json(outputs)
+        )
+    }
+}
+
+/// 带目标屏幕的性能四项（`outputs=None` 为全局/所有屏幕）。
+pub fn cmd_set_to(
+    fps: u64,
+    scale: &str,
+    effects: &str,
+    sleep: &str,
+    outputs: Option<&[String]>,
+) -> String {
+    format!(
+        r#"{{"cmd":"set","fps":{fps},"scale":"{scale}","effects":"{effects}","sleep":"{sleep}"{}}}"#,
+        outputs_suffix(outputs)
+    )
+}
+
+/// 带目标屏幕的画面色彩。
+pub fn cmd_set_color_to(c: &str, outputs: Option<&[String]>) -> String {
+    format!(
+        r#"{{"cmd":"set","color":"{}"{}}}"#,
+        json_escape(c),
+        outputs_suffix(outputs)
+    )
+}
+
 // ── 用户属性（壁纸参数页改的那一堆 bool/slider/color/combo/text）─────────────────
 //
 // 属性**定义**在壁纸自己的 `project.json → general.properties`（名字 + 类型 + 默认值），
@@ -240,10 +303,16 @@ pub fn value_str(v: &serde_json::Value) -> String {
 ///
 /// **通用**：不针对任何属性名特判 —— 名字与值都原样透传，内核不认识它们也没关系。
 pub fn cmd_set_prop(name: &str, value: &str) -> String {
+    cmd_set_prop_to(name, value, None)
+}
+
+/// 只改一个属性，并限定目标屏幕（`outputs=None` = 所有屏幕）。
+pub fn cmd_set_prop_to(name: &str, value: &str, outputs: Option<&[String]>) -> String {
     format!(
-        r#"{{"cmd":"set-prop","props":{{"{}":"{}"}}}}"#,
+        r#"{{"cmd":"set-prop","props":{{"{}":"{}"}}{}}}"#,
         json_escape(name),
-        json_escape(value)
+        json_escape(value),
+        outputs_suffix(outputs)
     )
 }
 
@@ -253,17 +322,32 @@ pub fn cmd_set_prop(name: &str, value: &str) -> String {
 /// **切壁纸**用本函数带 `clear=true`，把新壁纸的整套属性一次发过去 —— 属性名跨壁纸重名很常
 /// （`newproperty` / `theme` 到处都是），不清就会把上一条的属性串到新壁纸身上。
 pub fn cmd_set_props(props: &[(String, String)], clear: bool) -> String {
+    cmd_set_props_to(props, clear, None)
+}
+
+/// 批量下发属性到指定屏幕（`outputs=None` 为所有屏幕）。
+pub fn cmd_set_props_to(
+    props: &[(String, String)],
+    clear: bool,
+    outputs: Option<&[String]>,
+) -> String {
     let body: Vec<String> = props
         .iter()
         .map(|(k, v)| format!("\"{}\":\"{}\"", json_escape(k), json_escape(v)))
         .collect();
+    let suffix = outputs_suffix(outputs);
     if clear {
         format!(
-            r#"{{"cmd":"set-prop","clear":true,"props":{{{}}}}}"#,
-            body.join(",")
+            r#"{{"cmd":"set-prop","clear":true,"props":{{{}}}{}}}"#,
+            body.join(","),
+            suffix
         )
     } else {
-        format!(r#"{{"cmd":"set-prop","props":{{{}}}}}"#, body.join(","))
+        format!(
+            r#"{{"cmd":"set-prop","props":{{{}}}{}}}"#,
+            body.join(","),
+            suffix
+        )
     }
 }
 
@@ -376,6 +460,53 @@ pub struct Status {
     pub mouse_motion: u64,
     /// `status.pointer_bound`：合成器是否给了 `wl_pointer`（`wl_seat.capabilities` 里有 pointer）
     pub pointer_bound: bool,
+    /// 多屏：supervisor 回报的逐屏状态（旧单屏内核/旧状态没有 `screens` ⇒ 空）。
+    pub screens: Vec<ScreenStatus>,
+}
+
+/// 多屏状态里的一块屏幕（`status.screens[]`）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScreenStatus {
+    pub ok: bool,
+    pub name: String,
+    /// `"explicit"`（独立绑定） / `"default"`（跟随默认）
+    pub assignment: String,
+    pub kind: String,
+    pub path: String,
+    pub playing: bool,
+    pub suppressed: bool,
+    pub user_paused: bool,
+    pub frames: u64,
+    pub fps: u64,
+    pub eff_fps: f64,
+    pub error: String,
+}
+
+impl Status {
+    /// 某条壁纸目录当前是否正在**任意一块**屏幕上播放（多屏优先看 screens；
+    /// 老单屏内核没有 screens 时退回顶层 status.path）。
+    pub fn any_screen_playing_dir(&self, dir: &Path) -> bool {
+        if self.screens.is_empty() {
+            return playing_matches_dir(&self.path, dir);
+        }
+        self.screens
+            .iter()
+            .any(|s| s.ok && playing_matches_dir(&s.path, dir))
+    }
+
+    /// 正在播放某条壁纸目录的所有屏幕名；`None` 表示“没有 screens 信息（旧单屏）”。
+    pub fn screens_playing_dir(&self, dir: &Path) -> Option<Vec<String>> {
+        if self.screens.is_empty() {
+            return None;
+        }
+        Some(
+            self.screens
+                .iter()
+                .filter(|s| s.ok && playing_matches_dir(&s.path, dir))
+                .map(|s| s.name.clone())
+                .collect(),
+        )
+    }
 }
 
 /// 指针状态一行（给人看的）：来源 + 位置 + 事件计数。
@@ -432,8 +563,49 @@ impl Status {
             mouse_leave: get_num(json, "mouse_leave").unwrap_or(0.0) as u64,
             mouse_motion: get_num(json, "mouse_motion").unwrap_or(0.0) as u64,
             pointer_bound: get_bool(json, "pointer_bound"),
+            screens: parse_screens(json),
         })
     }
+}
+
+fn parse_screens(json: &str) -> Vec<ScreenStatus> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(arr) = v.get("screens").and_then(|s| s.as_array()) else {
+        return Vec::new();
+    };
+    let s = |it: &serde_json::Value, k: &str| {
+        it.get(k)
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let n = |it: &serde_json::Value, k: &str| {
+        it.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0)
+    };
+    let b = |it: &serde_json::Value, k: &str| {
+        it.get(k).and_then(|x| x.as_bool()).unwrap_or(false)
+    };
+    arr.iter()
+        .map(|it| ScreenStatus {
+            ok: b(it, "ok"),
+            name: s(it, "name"),
+            assignment: s(it, "assignment"),
+            kind: {
+                let k = s(it, "kind");
+                if k.is_empty() { "none".into() } else { k }
+            },
+            path: s(it, "path"),
+            playing: b(it, "playing"),
+            suppressed: b(it, "suppressed"),
+            user_paused: b(it, "user_paused"),
+            frames: n(it, "frames") as u64,
+            fps: n(it, "fps") as u64,
+            eff_fps: n(it, "eff_fps"),
+            error: s(it, "error"),
+        })
+        .collect()
 }
 
 // ── 把 UI 的壁纸条目翻译成内核能播的文件 ────────────────────────────────────
@@ -1646,5 +1818,48 @@ mod throttle_tests {
         println!("[A2 验收·快内核 1ms/条] 3 秒 180 帧 ⇒ set-prop {n} 条（{hz:.1}/s）");
         assert!(n <= 60, "快内核下 3 秒发了 {n} 条（> 60）");
         assert!(hz >= 10.0, "预览率太低：{hz:.1}/s（应 ≥ 10，目标 15~20）");
+    }
+
+    #[test]
+    fn multi_screen_command_builders_include_outputs() {
+        let outs = vec!["DP-1".to_string(), "HDMI-A-1".to_string()];
+        assert_eq!(
+            cmd_apply_to("scene", "/w", Some(&outs)),
+            r#"{"cmd":"apply","kind":"scene","path":"/w","outputs":["DP-1","HDMI-A-1"]}"#
+        );
+        assert_eq!(cmd_apply_to("scene", "/w", None), cmd_apply("scene", "/w"));
+        assert!(cmd_set_to(30, "physical", "all", "fullscreen", Some(&outs))
+            .contains(r#""outputs":["DP-1","HDMI-A-1"]"#));
+        assert!(cmd_set_color_to("1,1,1,0,0,1", Some(&outs))
+            .contains(r#""outputs":["DP-1","HDMI-A-1"]"#));
+        assert!(cmd_set_props_to(&[("a".into(), "1".into())], true, Some(&outs))
+            .contains(r#""outputs":["DP-1","HDMI-A-1"]"#));
+        assert!(cmd_set_prop_to("a", "1", Some(&outs))
+            .contains(r#""outputs":["DP-1","HDMI-A-1"]"#));
+        assert_eq!(
+            cmd_unassign(&outs),
+            r#"{"cmd":"unassign","outputs":["DP-1","HDMI-A-1"]}"#
+        );
+    }
+
+    #[test]
+    fn status_parses_screens_and_matches_playing_dirs() {
+        let json = r#"{"ok":true,"kind":"scene","path":"/walls/a","screens":[
+          {"ok":true,"name":"DP-1","assignment":"explicit","kind":"scene","path":"/walls/a","playing":true,"suppressed":false,"frames":10,"fps":30,"eff_fps":28.8},
+          {"ok":true,"name":"HDMI-A-1","assignment":"default","kind":"video","path":"/walls/b/clip.mp4","playing":true,"suppressed":true,"frames":5,"fps":60,"eff_fps":60.0}
+        ]}"#;
+        let s = Status::parse(json).expect("应能解析");
+        assert_eq!(s.screens.len(), 2);
+        assert_eq!(s.screens[0].name, "DP-1");
+        assert_eq!(s.screens[1].kind, "video");
+        assert!(s.any_screen_playing_dir(Path::new("/walls/b")));
+        assert_eq!(
+            s.screens_playing_dir(Path::new("/walls/a")),
+            Some(vec!["DP-1".to_string()])
+        );
+        assert_eq!(
+            s.screens_playing_dir(Path::new("/walls/none")),
+            Some(vec![])
+        );
     }
 }

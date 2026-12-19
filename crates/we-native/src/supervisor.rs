@@ -1,0 +1,1219 @@
+// SPDX-License-Identifier: MIT
+//!
+//! 多屏 supervisor。
+//!
+//! 设计：每块输出一个单输出引擎 worker 子进程（`we-native --serve <私有 socket>
+//! --surface-output <连接器名>`），worker 完全复用单屏的 Wayland/渲染/视频/音频/配速
+//! 代码；本进程只负责：
+//! * 发现输出（通过任一 worker 的 `status.output_list`，无 worker 时用 `--list-outputs` 探测）；
+//! * 输出热插拔：新输出拉起 worker，移除的输出保留其绑定（重连自动恢复）；
+//! * 持久化逐屏分配 `$XDG_DATA_HOME/wallpaper-hub/screen_assignments.json`
+//!   （`default` + `screens` 覆盖表；旧 `last-applied` 自动迁移为 default）；
+//! * 代理控制面：`apply` 支持 `"output"` / `"outputs"` 目标，省略 = 所有屏幕（复制）；
+//!   `status` 返回主屏字段（向后兼容）+ `screens` 数组（每屏状态 + 分配来源）。
+//!
+//! 只有主屏 worker 播场景声音；其他 worker 用 `WE_OUTPUT_AUDIO=0` 关闭。
+//! 所有 worker 通过 PR_SET_PDEATHSIG 随 supervisor 退出，systemd 停服务时不会留孤儿。
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+use crate::serve::{self, Cmd, Target};
+
+const REFRESH_EVERY: Duration = Duration::from_millis(500);
+const SPAWN_RETRY_GAP: Duration = Duration::from_millis(800);
+const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
+const APPLY_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Assignment {
+    kind: String,
+    path: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Assignments {
+    default: Option<Assignment>,
+    screens: BTreeMap<String, Assignment>,
+}
+
+impl Assignments {
+    fn resolve(&self, name: &str) -> Option<Assignment> {
+        self.screens
+            .get(name)
+            .cloned()
+            .or_else(|| self.default.clone())
+    }
+}
+
+fn assignments_path() -> PathBuf {
+    crate::paths::data_dir().join("screen_assignments.json")
+}
+
+// ── 极简 JSON 读写（只服务本模块的固定 schema，不引入 serde）──────────────────
+
+fn skip_ws(s: &str, mut i: usize) -> usize {
+    let b = s.as_bytes();
+    while i < b.len() && b[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+fn parse_json_string(s: &str, i: usize) -> Option<(String, usize)> {
+    let b = s.as_bytes();
+    let mut i = skip_ws(s, i);
+    if b.get(i) != Some(&b'"') {
+        return None;
+    }
+    i += 1;
+    let mut out = String::new();
+    while i < b.len() {
+        let ch = s[i..].chars().next()?;
+        i += ch.len_utf8();
+        match ch {
+            '"' => return Some((out, i)),
+            '\\' => {
+                let esc = s[i..].chars().next()?;
+                i += esc.len_utf8();
+                match esc {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'r' => out.push('\r'),
+                    'b' => out.push('\u{8}'),
+                    'f' => out.push('\u{c}'),
+                    'u' => {
+                        if i + 4 > b.len() {
+                            return None;
+                        }
+                        let code = u32::from_str_radix(&s[i..i + 4], 16).ok()?;
+                        i += 4;
+                        out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                    }
+                    other => out.push(other),
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    None
+}
+
+fn skip_json_value(s: &str, i: usize) -> Option<usize> {
+    let b = s.as_bytes();
+    let i = skip_ws(s, i);
+    match b.get(i)? {
+        b'"' => parse_json_string(s, i).map(|(_, end)| end),
+        b'{' | b'[' => {
+            let mut depth = 0i32;
+            let mut j = i;
+            while j < b.len() {
+                match b[j] {
+                    b'"' => {
+                        j = parse_json_string(s, j)?.1;
+                        continue;
+                    }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(j + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            None
+        }
+        _ => {
+            let mut j = i;
+            while j < b.len() && !matches!(b[j], b',' | b'}' | b']') && !b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            Some(j)
+        }
+    }
+}
+
+fn parse_assignment_obj(s: &str, i: usize) -> Option<(Assignment, usize)> {
+    let b = s.as_bytes();
+    let mut i = skip_ws(s, i);
+    if b.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    let mut kind = None;
+    let mut path = None;
+    loop {
+        i = skip_ws(s, i);
+        match b.get(i)? {
+            b'}' => return Some((Assignment { kind: kind?, path: path? }, i + 1)),
+            b',' => {
+                i += 1;
+                continue;
+            }
+            b'"' => {
+                let (k, ni) = parse_json_string(s, i)?;
+                i = skip_ws(s, ni);
+                if b.get(i) != Some(&b':') {
+                    return None;
+                }
+                i = skip_ws(s, i + 1);
+                if b.get(i) == Some(&b'"') {
+                    let (v, ni) = parse_json_string(s, i)?;
+                    match k.as_str() {
+                        "kind" => kind = Some(v),
+                        "path" => path = Some(v),
+                        _ => {}
+                    }
+                    i = ni;
+                } else {
+                    i = skip_json_value(s, i)?;
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn parse_assignments(text: &str) -> Option<Assignments> {
+    let b = text.as_bytes();
+    let mut i = skip_ws(text, 0);
+    if b.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    let mut out = Assignments::default();
+    loop {
+        i = skip_ws(text, i);
+        match b.get(i)? {
+            b'}' => return Some(out),
+            b',' => {
+                i += 1;
+                continue;
+            }
+            b'"' => {
+                let (k, ni) = parse_json_string(text, i)?;
+                i = skip_ws(text, ni);
+                if b.get(i) != Some(&b':') {
+                    return None;
+                }
+                i = skip_ws(text, i + 1);
+                match k.as_str() {
+                    "default" => {
+                        if b.get(i) == Some(&b'{') {
+                            let (a, ni) = parse_assignment_obj(text, i)?;
+                            out.default = Some(a);
+                            i = ni;
+                        } else {
+                            i = skip_json_value(text, i)?;
+                        }
+                    }
+                    "screens" => {
+                        if b.get(i) != Some(&b'{') {
+                            i = skip_json_value(text, i)?;
+                            continue;
+                        }
+                        i += 1;
+                        loop {
+                            i = skip_ws(text, i);
+                            match b.get(i)? {
+                                b'}' => {
+                                    i += 1;
+                                    break;
+                                }
+                                b',' => {
+                                    i += 1;
+                                    continue;
+                                }
+                                b'"' => {
+                                    let (name, ni) = parse_json_string(text, i)?;
+                                    i = skip_ws(text, ni);
+                                    if b.get(i) != Some(&b':') {
+                                        return None;
+                                    }
+                                    i = skip_ws(text, i + 1);
+                                    if b.get(i) == Some(&b'{') {
+                                        let (a, ni) = parse_assignment_obj(text, i)?;
+                                        out.screens.insert(name, a);
+                                        i = ni;
+                                    } else {
+                                        i = skip_json_value(text, i)?;
+                                    }
+                                }
+                                _ => return None,
+                            }
+                        }
+                    }
+                    _ => i = skip_json_value(text, i)?,
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn parse_array_field(json: &str, key: &str) -> Option<Vec<String>> {
+    let pat = format!("\"{key}\":");
+    let pos = json.find(&pat)? + pat.len();
+    let b = json.as_bytes();
+    let mut i = skip_ws(json, pos);
+    if b.get(i) != Some(&b'[') {
+        return None;
+    }
+    i += 1;
+    let mut out = Vec::new();
+    loop {
+        i = skip_ws(json, i);
+        match b.get(i)? {
+            b']' => return Some(out),
+            b',' => {
+                i += 1;
+                continue;
+            }
+            b'"' => {
+                let (v, ni) = parse_json_string(json, i)?;
+                out.push(v);
+                i = ni;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn assignments_to_json(a: &Assignments) -> String {
+    let mut s = String::from("{\n  \"version\": 1");
+    if let Some(d) = &a.default {
+        s.push_str(&format!(
+            ",\n  \"default\": {{\"kind\": \"{}\", \"path\": \"{}\"}}",
+            serve::jesc(&d.kind),
+            serve::jesc(&d.path)
+        ));
+    }
+    s.push_str(",\n  \"screens\": {");
+    for (i, (name, a)) in a.screens.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(&format!(
+            "\n    \"{}\": {{\"kind\": \"{}\", \"path\": \"{}\"}}",
+            serve::jesc(name),
+            serve::jesc(&a.kind),
+            serve::jesc(&a.path)
+        ));
+    }
+    if !a.screens.is_empty() {
+        s.push_str("\n  ");
+    }
+    s.push_str("}\n}\n");
+    s
+}
+
+fn save_assignments(a: &Assignments, path: &Path) {
+    if let Some(dir) = path.parent() {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            eprintln!("[多屏] 建不了配置目录 {}：{e}", dir.display());
+            return;
+        }
+    }
+    let tmp = path.with_file_name(format!(
+        ".screen_assignments.json.tmp.{}",
+        std::process::id()
+    ));
+    let body = assignments_to_json(a);
+    let res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(body.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        eprintln!("[多屏] 写不了 {}：{e}", path.display());
+    }
+}
+
+// ── worker 进程封装 ────────────────────────────────────────────────────────
+
+struct Worker {
+    sock: PathBuf,
+    child: Child,
+}
+
+fn worker_query(sock: &Path, line: &str, timeout: Duration) -> Result<String, String> {
+    let mut stream =
+        UnixStream::connect(sock).map_err(|e| format!("连不上 worker {}：{e}", sock.display()))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    stream
+        .write_all(line.as_bytes())
+        .and_then(|_| stream.write_all(b"\n"))
+        .and_then(|_| stream.flush())
+        .map_err(|e| format!("写 worker 失败：{e}"))?;
+    let mut buf = String::new();
+    BufReader::new(&stream)
+        .read_line(&mut buf)
+        .map_err(|e| format!("读 worker 回复失败：{e}"))?;
+    let reply = buf.trim().to_string();
+    if reply.is_empty() {
+        Err("worker 无回复".into())
+    } else {
+        Ok(reply)
+    }
+}
+
+impl Worker {
+    fn query(&self, line: &str, timeout: Duration) -> Result<String, String> {
+        worker_query(&self.sock, line, timeout)
+    }
+
+    fn stop(&mut self) {
+        let _ = self.query(r#"{"cmd":"quit"}"#, Duration::from_secs(1));
+        let started = Instant::now();
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if started.elapsed() < Duration::from_millis(600) => {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                _ => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    break;
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&self.sock);
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        let _ = std::fs::remove_file(&self.sock);
+    }
+}
+
+// ── supervisor ────────────────────────────────────────────────────────────
+
+struct Supervisor {
+    assignments: Assignments,
+    path: PathBuf,
+    workers: BTreeMap<String, Worker>,
+    order: Vec<String>,
+    primary: Option<String>,
+    runtime_dir: PathBuf,
+    seq: u64,
+    last_spawn: HashMap<String, Instant>,
+    last_probe: Instant,
+    last_refresh: Instant,
+}
+
+fn runtime_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let uid = unsafe { libc::getuid() };
+            PathBuf::from(format!("/run/user/{uid}"))
+        });
+    base.join("wallpaper-hub-workers")
+}
+
+impl Supervisor {
+    fn new() -> Self {
+        let path = assignments_path();
+        let mut assignments = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| parse_assignments(&s))
+            .unwrap_or_default();
+        if assignments.default.is_none() && !path.exists() {
+            // 旧单屏 last-applied 迁移成 default
+            if let Some((kind, path_s)) = crate::read_last_applied() {
+                assignments.default = Some(Assignment {
+                    kind,
+                    path: path_s,
+                });
+                save_assignments(&assignments, &path);
+            }
+        }
+        let rdir = runtime_dir();
+        let _ = std::fs::create_dir_all(&rdir);
+        Supervisor {
+            assignments,
+            path,
+            workers: BTreeMap::new(),
+            order: Vec::new(),
+            primary: None,
+            runtime_dir: rdir,
+            seq: 0,
+            last_spawn: HashMap::new(),
+            last_probe: Instant::now() - Duration::from_secs(10),
+            last_refresh: Instant::now() - Duration::from_secs(10),
+        }
+    }
+
+    fn connected_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .order
+            .iter()
+            .filter(|n| self.workers.contains_key(*n))
+            .cloned()
+            .collect();
+        for n in self.workers.keys() {
+            if !names.contains(n) {
+                names.push(n.clone());
+            }
+        }
+        names
+    }
+
+    fn probe_outputs(&mut self) -> Option<Vec<String>> {
+        let now = Instant::now();
+        if now.duration_since(self.last_probe) < Duration::from_millis(1200) {
+            return None;
+        }
+        self.last_probe = now;
+        let exe = std::env::current_exe().ok()?;
+        let out = Command::new(exe).arg("--list-outputs").output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut names = Vec::new();
+        let mut in_list = false;
+        for line in text.lines() {
+            if line.trim() == "显示器：" || line.starts_with("显示器") {
+                in_list = true;
+                continue;
+            }
+            if !in_list {
+                continue;
+            }
+            let name = line.split_whitespace().next().unwrap_or("");
+            if name.is_empty() || name.starts_with('（') {
+                continue;
+            }
+            if !names.contains(&name.to_string()) {
+                names.push(name.to_string());
+            }
+        }
+        if names.is_empty() { None } else { Some(names) }
+    }
+
+    fn query_output_list(&mut self) -> Option<Vec<String>> {
+        let probes: Vec<(String, PathBuf)> = self
+            .workers
+            .iter()
+            .map(|(n, w)| (n.clone(), w.sock.clone()))
+            .collect();
+        for (_, sock) in probes {
+            if let Ok(reply) = worker_query(&sock, r#"{"cmd":"status"}"#, STATUS_TIMEOUT) {
+                if let Some(list) = parse_array_field(&reply, "output_list") {
+                    let mut names = Vec::new();
+                    for n in list {
+                        if !n.is_empty() && !names.contains(&n) {
+                            names.push(n);
+                        }
+                    }
+                    if !names.is_empty() {
+                        return Some(names);
+                    }
+                }
+            }
+        }
+        self.probe_outputs()
+    }
+
+    fn broadcast_simple(&self, line: &str, what: &str) {
+        for (name, w) in &self.workers {
+            if let Err(e) = w.query(line, STATUS_TIMEOUT) {
+                eprintln!("[多屏] {name} {what} 失败：{e}");
+            }
+        }
+    }
+
+    fn kill_worker(&mut self, name: &str, why: &str) {
+        if let Some(mut w) = self.workers.remove(name) {
+            eprintln!("[多屏] 停止 {name} 的 worker（{why}，pid={}）", w.child.id());
+            w.stop();
+        }
+    }
+
+    fn spawn_worker(&mut self, name: &str) {
+        if let Some(t) = self.last_spawn.get(name) {
+            if t.elapsed() < SPAWN_RETRY_GAP {
+                return;
+            }
+        }
+        self.last_spawn.insert(name.to_string(), Instant::now());
+        let is_primary = self.primary.as_deref() == Some(name);
+        let sock = self
+            .runtime_dir
+            .join(format!("w-{}-{}.sock", std::process::id(), self.seq));
+        self.seq += 1;
+        let _ = std::fs::remove_file(&sock);
+        let exe = match std::env::current_exe() {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("[多屏] 找不到自身可执行文件：{e}");
+                return;
+            }
+        };
+        let mut cmd = Command::new(exe);
+        cmd.arg("--serve")
+            .arg(&sock)
+            .arg("--surface-output")
+            .arg(name)
+            .env("WPHUB_WORKER", "1")
+            .env("WE_OUTPUT_AUDIO", if is_primary { "1" } else { "0" });
+        if !is_primary {
+            cmd.env("WE_POINTER_GLOBAL", "0");
+        }
+        unsafe {
+            cmd.pre_exec(|| {
+                // supervisor 退出（含 SIGTERM/崩溃）⇒ worker 收到 SIGTERM
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[多屏] 启动 {name} worker 失败：{e}");
+                return;
+            }
+        };
+        // 等控制面就绪 + 确认 worker 的 Wayland 连接已经看到这块输出
+        let mut ready = false;
+        for _ in 0..150 {
+            match child.try_wait() {
+                Ok(Some(st)) => {
+                    eprintln!("[多屏] {name} worker 启动即退出：{st}");
+                    let _ = std::fs::remove_file(&sock);
+                    return;
+                }
+                _ => {}
+            }
+            if let Ok(reply) =
+                worker_query(&sock, r#"{"cmd":"status"}"#, Duration::from_millis(400))
+            {
+                if serve::bool_field(&reply, "ok") {
+                    let list = parse_array_field(&reply, "output_list").unwrap_or_default();
+                    if list.iter().any(|n| n == name) {
+                        ready = true;
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !ready {
+            eprintln!("[多屏] {name} worker 未就绪（socket={}）⇒ 稍后重试", sock.display());
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&sock);
+            return;
+        }
+        let pid = child.id();
+        self.workers.insert(
+            name.to_string(),
+            Worker { sock, child },
+        );
+        println!(
+            "[多屏] 输出 {name} → worker pid={pid}（{}）",
+            if is_primary { "主屏" } else { "副屏" }
+        );
+        // 恢复该输出的分配（显式绑定优先，否则跟随 default）
+        if let Some(a) = self.assignments.resolve(name) {
+            let line = format!(
+                "{{\"cmd\":\"apply\",\"kind\":\"{}\",\"path\":\"{}\"}}",
+                serve::jesc(&a.kind),
+                serve::jesc(&a.path)
+            );
+            match self.workers.get(name).map(|w| w.query(&line, APPLY_TIMEOUT)) {
+                Some(Ok(resp)) if serve::bool_field(&resp, "ok") => {
+                    println!("[多屏] 已恢复 {name} ⇒ {} {}", a.kind, a.path);
+                }
+                Some(Ok(resp)) => {
+                    let err = serve::field(&resp, "error").unwrap_or_default();
+                    eprintln!("[多屏] 恢复 {name} 失败：{err}");
+                }
+                Some(Err(e)) => eprintln!("[多屏] 恢复 {name} 查询失败：{e}"),
+                None => {}
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        // 1) 清掉已退出的 worker（分配保留，下一轮按输出列表拉起）
+        let dead: Vec<String> = self
+            .workers
+            .iter_mut()
+            .filter_map(|(name, w)| match w.child.try_wait() {
+                Ok(Some(st)) => Some((name.clone(), st)),
+                _ => None,
+            })
+            .map(|(name, st)| {
+                eprintln!("[多屏] {name} 的 worker 退出（{st:?}），稍后自动拉起");
+                name
+            })
+            .collect();
+        for name in dead {
+            if let Some(mut w) = self.workers.remove(&name) {
+                let _ = std::fs::remove_file(&w.sock);
+                let _ = w.child.wait();
+            }
+        }
+        // 2) 发现/核对输出
+        let Some(names) = self.query_output_list() else {
+            return;
+        };
+        let new_primary = match &self.primary {
+            Some(p) if names.contains(p) => Some(p.clone()),
+            _ => names.first().cloned(),
+        };
+        if self.primary != new_primary {
+            if self.primary.is_some() {
+                println!(
+                    "[多屏] 主屏切换：{:?} → {:?}（重建 workers 以切换音频/指针归属）",
+                    self.primary, new_primary
+                );
+                let old: Vec<String> = self.workers.keys().cloned().collect();
+                for n in old {
+                    self.kill_worker(&n, "主屏切换");
+                }
+                self.last_spawn.clear();
+            }
+            self.primary = new_primary;
+        }
+        // 3) 拔掉的输出：停 worker，保留 screen 绑定
+        let gone: Vec<String> = self
+            .workers
+            .keys()
+            .filter(|n| !names.contains(*n))
+            .cloned()
+            .collect();
+        for n in gone {
+            self.kill_worker(&n, "输出已断开");
+        }
+        self.order = names.clone();
+        // 4) 新输出/缺失 worker：拉起
+        for name in &names {
+            if !self.workers.contains_key(name) {
+                self.spawn_worker(name);
+            }
+        }
+    }
+
+    fn status_json(&mut self) -> String {
+        let names = self.connected_names();
+        let mut screens: Vec<String> = Vec::new();
+        let mut primary_obj: Option<String> = None;
+        let mut content_obj: Option<String> = None;
+        let primary_name = self.primary.clone();
+        for name in &names {
+            let resp = match self.workers.get(name) {
+                Some(w) => w.query(r#"{"cmd":"status"}"#, STATUS_TIMEOUT),
+                None => Err("worker 不存在".into()),
+            };
+            let obj = match resp {
+                Ok(r) if serve::bool_field(&r, "ok") => r,
+                Ok(r) => r,
+                Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", serve::jesc(&e)),
+            };
+            let assignment = if self.assignments.screens.contains_key(name) {
+                "explicit"
+            } else {
+                "default"
+            };
+            let injected = inject_fields(
+                obj,
+                &[
+                    ("name", format!("\"{}\"", serve::jesc(name))),
+                    ("assignment", format!("\"{assignment}\"")),
+                ],
+            );
+            if primary_obj.is_none() || primary_name.as_deref() == Some(name.as_str()) {
+                if primary_name.as_deref() == Some(name.as_str()) || primary_obj.is_none() {
+                    primary_obj = Some(injected.clone());
+                }
+            }
+            if serve::bool_field(&injected, "ok") {
+                let kind = serve::field(&injected, "kind").unwrap_or_else(|| "none".into());
+                let path = serve::field(&injected, "path").unwrap_or_default();
+                if kind != "none" && !path.is_empty() && content_obj.is_none() {
+                    content_obj = Some(injected.clone());
+                }
+            }
+            screens.push(injected);
+        }
+        let mut top = content_obj
+            .or(primary_obj)
+            .unwrap_or_else(|| {
+                "{\"ok\":true,\"kind\":\"none\",\"path\":\"\",\"playing\":false,\"suppressed\":false,\"user_paused\":false,\"outputs\":0,\"screens\":[]}".to_string()
+            });
+        // 顶层字段作主屏/有内容屏的兼容摘要；outputs 报实际屏幕数
+        if top.contains("\"screens\":") {
+            // 极小占位串已经带 screens，直接替换
+            return top;
+        }
+        top = replace_num_field(&top, "outputs", self.workers.len());
+        inject_fields(
+            top,
+            &[("screens", format!("[{}]", screens.join(",")))],
+        )
+    }
+
+    fn handle_cmd(&mut self, cmd: Cmd, raw: &str, mut conn: UnixStream) -> bool {
+        let raw_line = if raw.trim().is_empty() {
+            match &cmd {
+                Cmd::Pause => r#"{"cmd":"pause"}"#.to_string(),
+                Cmd::Resume => r#"{"cmd":"resume"}"#.to_string(),
+                Cmd::Quit => r#"{"cmd":"quit"}"#.to_string(),
+                Cmd::Status => r#"{"cmd":"status"}"#.to_string(),
+                _ => String::new(),
+            }
+        } else {
+            raw.trim().to_string()
+        };
+        let (reply, quit) = match cmd {
+            Cmd::Status => (self.status_json(), false),
+            Cmd::Apply { kind, path } => {
+                let target = serve::parse_target(&raw_line);
+                let connected = self.connected_names();
+                let names: Vec<String> = match &target {
+                    Target::All => connected.clone(),
+                    Target::Only(v) => {
+                        if let Some(bad) = v.iter().find(|n| !self.workers.contains_key(*n)) {
+                            let msg = format!("没有名为 {bad} 的屏幕（当前：{}）", connected.join(", "));
+                            let _ = writeln!(
+                                conn,
+                                "{{\"ok\":false,\"error\":\"{}\"}}",
+                                serve::jesc(&msg)
+                            );
+                            let _ = conn.flush();
+                            return false;
+                        }
+                        v.clone()
+                    }
+                };
+                let mut ok_names = Vec::new();
+                let mut errs = Vec::new();
+                for name in &names {
+                    let line = format!(
+                        "{{\"cmd\":\"apply\",\"kind\":\"{}\",\"path\":\"{}\"}}",
+                        serve::jesc(&kind),
+                        serve::jesc(&path)
+                    );
+                    let r = self
+                        .workers
+                        .get(name)
+                        .map(|w| w.query(&line, APPLY_TIMEOUT));
+                    match r {
+                        Some(Ok(resp)) if serve::bool_field(&resp, "ok") => ok_names.push(name.clone()),
+                        Some(Ok(resp)) => {
+                            let e = serve::field(&resp, "error").unwrap_or_else(|| resp.clone());
+                            errs.push(format!("{name}: {e}"));
+                        }
+                        Some(Err(e)) => errs.push(format!("{name}: {e}")),
+                        None => errs.push(format!("{name}: worker 不存在")),
+                    }
+                }
+                if !errs.is_empty() {
+                    let msg = format!("应用失败：{}", errs.join("；"));
+                    (
+                        format!("{{\"ok\":false,\"error\":\"{}\"}}", serve::jesc(&msg)),
+                        false,
+                    )
+                } else {
+                    match target {
+                        Target::All => {
+                            self.assignments.default = Some(Assignment {
+                                kind: kind.clone(),
+                                path: path.clone(),
+                            });
+                            self.assignments.screens.clear();
+                        }
+                        Target::Only(_) => {
+                            for n in &names {
+                                self.assignments.screens.insert(
+                                    n.clone(),
+                                    Assignment {
+                                        kind: kind.clone(),
+                                        path: path.clone(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    save_assignments(&self.assignments, &self.path);
+                    let outs: Vec<String> = ok_names
+                        .iter()
+                        .map(|n| format!("\"{}\"", serve::jesc(n)))
+                        .collect();
+                    (
+                        format!(
+                            "{{\"ok\":true,\"applied\":\"{}\",\"kind\":\"{}\",\"outputs\":[{}]}}",
+                            serve::jesc(&path),
+                            serve::jesc(&kind),
+                            outs.join(",")
+                        ),
+                        false,
+                    )
+                }
+            }
+            Cmd::Pause => {
+                self.broadcast_simple(
+                    "{\"cmd\":\"pause\"}",
+                    "pause",
+                );
+                (r#"{"ok":true,"user_paused":true}"#.to_string(), false)
+            }
+            Cmd::Resume => {
+                self.broadcast_simple(
+                    "{\"cmd\":\"resume\"}",
+                    "resume",
+                );
+                (r#"{"ok":true,"user_paused":false}"#.to_string(), false)
+            }
+            Cmd::Quit => {
+                let names: Vec<String> = self.workers.keys().cloned().collect();
+                for n in names {
+                    self.kill_worker(&n, "supervisor quit");
+                }
+                (r#"{"ok":true,"bye":true}"#.to_string(), true)
+            }
+            Cmd::Set { .. } | Cmd::SetProp { .. } | Cmd::Mouse { .. } => {
+                let target = serve::parse_target(&raw_line);
+                let names = match &target {
+                    Target::All => self.connected_names(),
+                    Target::Only(v) => {
+                        if let Some(bad) = v.iter().find(|n| !self.workers.contains_key(*n)) {
+                            let msg = format!("没有名为 {bad} 的屏幕");
+                            let _ = writeln!(
+                                conn,
+                                "{{\"ok\":false,\"error\":\"{}\"}}",
+                                serve::jesc(&msg)
+                            );
+                            let _ = conn.flush();
+                            return false;
+                        }
+                        v.clone()
+                    }
+                };
+                let mut first: Option<String> = None;
+                let mut errs = Vec::new();
+                for name in &names {
+                    let Some(w) = self.workers.get(name) else { continue };
+                    match w.query(&raw_line, APPLY_TIMEOUT) {
+                        Ok(resp) => {
+                            if first.is_none() || serve::bool_field(&resp, "ok") {
+                                if first.is_none() {
+                                    first = Some(resp.clone());
+                                } else if !serve::bool_field(first.as_deref().unwrap(), "ok")
+                                    && serve::bool_field(&resp, "ok")
+                                {
+                                    first = Some(resp);
+                                }
+                            }
+                        }
+                        Err(e) => errs.push(format!("{name}: {e}")),
+                    }
+                }
+                match first {
+                    Some(r) => (r, false),
+                    None if !errs.is_empty() => (
+                        format!(
+                            "{{\"ok\":false,\"error\":\"{}\"}}",
+                            serve::jesc(&format!("{}", errs.join("；")))
+                        ),
+                        false,
+                    ),
+                    None => (r#"{"ok":true}"#.to_string(), false),
+                }
+            }
+            Cmd::Audio { sinks: true, .. } => {
+                let target = self
+                    .primary
+                    .clone()
+                    .filter(|n| self.workers.contains_key(n))
+                    .or_else(|| self.connected_names().into_iter().next());
+                match target.and_then(|n| self.workers.get(&n).map(|w| (n, w))) {
+                    Some((_, w)) => match w.query(&raw_line, APPLY_TIMEOUT) {
+                        Ok(r) => (r, false),
+                        Err(e) => (
+                            format!(
+                                "{{\"ok\":false,\"error\":\"{}\"}}",
+                                serve::jesc(&e)
+                            ),
+                            false,
+                        ),
+                    },
+                    None => (
+                        r#"{"ok":false,"error":"没有已连接的屏幕"}"#.to_string(),
+                        false,
+                    ),
+                }
+            }
+            Cmd::Audio { .. } => {
+                let mut first = None;
+                for w in self.workers.values() {
+                    if let Ok(r) = w.query(&raw_line, APPLY_TIMEOUT) {
+                        if first.is_none() {
+                            first = Some(r);
+                        }
+                    }
+                }
+                (first.unwrap_or_else(|| r#"{"ok":true}"#.to_string()), false)
+            }
+            Cmd::Dump { .. } => {
+                let target = self
+                    .primary
+                    .clone()
+                    .filter(|n| self.workers.contains_key(n))
+                    .or_else(|| self.connected_names().into_iter().next());
+                match target.and_then(|n| self.workers.get(&n).map(|w| (n, w))) {
+                    Some((_, w)) => match w.query(&raw_line, APPLY_TIMEOUT) {
+                        Ok(r) => (r, false),
+                        Err(e) => (
+                            format!(
+                                "{{\"ok\":false,\"error\":\"{}\"}}",
+                                serve::jesc(&e)
+                            ),
+                            false,
+                        ),
+                    },
+                    None => (
+                        r#"{"ok":false,"error":"没有已连接的屏幕"}"#.to_string(),
+                        false,
+                    ),
+                }
+            }
+            Cmd::Unknown(c) if c == "unassign" => {
+                let target = serve::parse_target(&raw_line);
+                let connected = self.connected_names();
+                let names: Vec<String> = match &target {
+                    Target::All => connected.clone(),
+                    Target::Only(v) => v.clone(),
+                };
+                match target {
+                    Target::All => self.assignments.screens.clear(),
+                    Target::Only(v) => {
+                        for n in &v {
+                            self.assignments.screens.remove(n);
+                        }
+                    }
+                }
+                save_assignments(&self.assignments, &self.path);
+                for name in &names {
+                    if !self.workers.contains_key(name) {
+                        continue;
+                    }
+                    match self.assignments.resolve(name) {
+                        Some(a) => {
+                            let line = format!(
+                                "{{\"cmd\":\"apply\",\"kind\":\"{}\",\"path\":\"{}\"}}",
+                                serve::jesc(&a.kind),
+                                serve::jesc(&a.path)
+                            );
+                            if let Some(w) = self.workers.get(name) {
+                                let _ = w.query(&line, APPLY_TIMEOUT);
+                            }
+                        }
+                        None => {
+                            // 没有 default 可回退 ⇒ 重启一个空闲 worker（不占表面）
+                            self.kill_worker(name, "unassign → 空闲");
+                            self.last_spawn.remove(name);
+                            self.spawn_worker(name);
+                        }
+                    }
+                }
+                let outs: Vec<String> = names
+                    .iter()
+                    .map(|n| format!("\"{}\"", serve::jesc(n)))
+                    .collect();
+                (
+                    format!("{{\"ok\":true,\"unassigned\":[{}]}}", outs.join(",")),
+                    false,
+                )
+            }
+            Cmd::Unknown(c) => (
+                format!("{{\"ok\":false,\"error\":\"未知命令 {}\"}}", serve::jesc(&c)),
+                false,
+            ),
+        };
+        let _ = writeln!(conn, "{reply}");
+        let _ = conn.flush();
+        quit
+    }
+}
+
+fn inject_fields(obj: String, fields: &[(&str, String)]) -> String {
+    let trimmed = obj.trim_end();
+    let mut s = trimmed
+        .strip_suffix('}')
+        .map(|x| x.to_string())
+        .unwrap_or_else(|| trimmed.to_string());
+    for (k, v) in fields {
+        s.push_str(&format!(",\"{}\":{}", serve::jesc(k), v));
+    }
+    s.push('}');
+    s
+}
+
+fn replace_num_field(json: &str, key: &str, val: usize) -> String {
+    let pat = format!("\"{key}\":");
+    if let Some(i) = json.find(&pat) {
+        let start = i + pat.len();
+        let b = json.as_bytes();
+        let mut end = start;
+        while end < b.len() && (b[end].is_ascii_digit() || b[end] == b'-') {
+            end += 1;
+        }
+        let mut s = String::with_capacity(json.len() + 4);
+        s.push_str(&json[..start]);
+        s.push_str(&val.to_string());
+        s.push_str(&json[end..]);
+        s
+    } else {
+        inject_fields(json.to_string(), &[(key, val.to_string())])
+    }
+}
+
+pub fn run(socket_path: &str) -> i32 {
+    let mut sup = Supervisor::new();
+    let mut server = match serve::Server::start(socket_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[控制面] 起不来：{e}");
+            return 1;
+        }
+    };
+    println!("[控制面] 监听 {socket_path}");
+    println!(
+        "[控制面] 多屏 supervisor：apply / status / pause / resume / set / set-prop / quit（每块输出一个 worker）"
+    );
+    sup.last_refresh = Instant::now() - REFRESH_EVERY;
+    sup.tick();
+    loop {
+        let fd = server.fd();
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let n = unsafe { libc::poll(&mut pfd, 1, 500) };
+        if n > 0 && pfd.revents & libc::POLLIN != 0 {
+            let cmds = server.drain();
+            for (c, raw, conn) in cmds {
+                if sup.handle_cmd(c, &raw, conn) {
+                    println!("[控制面] 收到 quit，退出");
+                    let _ = std::fs::remove_file(socket_path);
+                    return 0;
+                }
+            }
+        }
+        if sup.last_refresh.elapsed() >= REFRESH_EVERY {
+            sup.last_refresh = Instant::now();
+            sup.tick();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp")
+            .join(format!(
+                "supervisor-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn assignments_roundtrip_json() {
+        let mut a = Assignments::default();
+        a.default = Some(Assignment {
+            kind: "scene".into(),
+            path: "/home/u/Pictures/Wallpapers/2269193950".into(),
+        });
+        a.screens.insert(
+            "DP-1".into(),
+            Assignment {
+                kind: "video".into(),
+                path: "/w/a \"b\".mp4".into(),
+            },
+        );
+        let text = assignments_to_json(&a);
+        let parsed = parse_assignments(&text).expect("应能解析");
+        assert_eq!(parsed, a);
+        assert_eq!(parsed.resolve("DP-1").unwrap().kind, "video");
+        assert_eq!(parsed.resolve("HDMI-A-1").unwrap().kind, "scene");
+    }
+
+    #[test]
+    fn assignments_file_roundtrip_and_missing() {
+        let root = tmpdir("file");
+        let p = root.join("screen_assignments.json");
+        let mut a = Assignments::default();
+        a.default = Some(Assignment {
+            kind: "scene".into(),
+            path: "/walls/1".into(),
+        });
+        save_assignments(&a, &p);
+        let loaded = parse_assignments(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(loaded, a);
+        assert!(parse_assignments("not json").is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn targets_parse_string_and_array() {
+        assert_eq!(
+            serve::parse_target(r#"{"cmd":"apply","kind":"scene","path":"/x"}"#),
+            Target::All
+        );
+        assert_eq!(
+            serve::parse_target(r#"{"cmd":"apply","output":"DP-1"}"#),
+            Target::Only(vec!["DP-1".into()])
+        );
+        assert_eq!(
+            serve::parse_target(r#"{"cmd":"apply","outputs":["DP-1","HDMI-A-1"]}"#),
+            Target::Only(vec!["DP-1".into(), "HDMI-A-1".into()])
+        );
+        assert_eq!(
+            serve::parse_target(r#"{"cmd":"apply","outputs":"all"}"#),
+            Target::All
+        );
+    }
+
+    #[test]
+    fn status_helpers_inject_and_replace() {
+        let obj = r#"{"ok":true,"kind":"scene","path":"/x","outputs":1}"#;
+        let s = replace_num_field(obj, "outputs", 2);
+        assert!(s.contains(r#""outputs":2"#));
+        let injected = inject_fields(
+            s,
+            &[("screens", "[{\"name\":\"DP-1\"}]".to_string())],
+        );
+        assert!(serve::bool_field(&injected, "ok"));
+        assert!(injected.contains("\"screens\":[{\"name\":\"DP-1\"}]"));
+    }
+}

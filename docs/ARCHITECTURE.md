@@ -76,7 +76,7 @@ Requests:
 | Request | Meaning |
 |---|---|
 | `{"cmd":"status"}` | report what is playing, frame counts, cpu, rss |
-| `{"cmd":"apply","kind":"scene\|video\|image","path":"<dir, file or wallpaper id>"}` | load and play |
+| `{"cmd":"apply","kind":"scene\|video\|image","path":"<dir, file or wallpaper id>","outputs":["DP-1"]}` | load and play; `output`/`outputs` omitted or `"all"` = all screens (copy/default), a name/list = only those screens |
 | `{"cmd":"pause"}` / `{"cmd":"resume"}` | user pause, independent of occlusion |
 | `{"cmd":"quit"}` | tear down surfaces and exit |
 | `{"cmd":"set","fps":60}` | global frame rate |
@@ -87,6 +87,7 @@ Requests:
 | `{"cmd":"set","color":"b,c,s,h,t,g"}` | picture colour adjust |
 | `{"cmd":"set","time_scale":1.5,"volume":60}` | playback speed / audio volume |
 | `{"cmd":"set-prop","props":{"<name>":"<value>"},"clear":false}` | scene user properties |
+| `{"cmd":"unassign","output":"DP-1"}` | drop a per-screen override and return to the default wallpaper |
 | `{"cmd":"mouse","x":0.5,"y":0.5}` | normalized pointer position |
 | `{"cmd":"audio","on":true,"source":"monitor","sink":"default","bands":[16 floats]}` | spectrum control |
 | `{"cmd":"dump","prefix":"…","count":N,"source":"scene"}` | write raw frames (diagnostics) |
@@ -102,6 +103,12 @@ A status reply looks like:
 `suppressed` means "the renderer is stopped because the output is covered", `user_paused`
 means "the user asked for a pause". They are separate so the UI can show the right thing
 and so resuming after a fullscreen window closes never overrides a user pause.
+
+With the multi-screen supervisor, the top-level status fields summarize the primary /
+playing screen for backward compatibility, while `screens` lists every connected output
+(`name`, `assignment`: `"default"` or `"explicit"`, `kind`, `path`, `playing`,
+`suppressed`, `frames`, `fps`, `eff_fps`). `set`, `set-prop`, `mouse`, `apply` and
+`unassign` accept an optional `output` / `outputs` target; omitted means all screens.
 
 `scripts/we-ctl` is a thin client for exactly this protocol, useful for scripting and for
 verifying a build without the GUI:
@@ -208,10 +215,16 @@ edges, exclusive zone 0. With fractional scaling the surface is configured at th
 output's physical pixel size and `wp_viewport.set_destination` is set to the logical
 size, so the compositor does not scale our buffer — we render at native resolution.
 
-Image wallpapers are drawn independently on every output. Scene and video rendering
-still bind their EGL window to the first output in registry order and present only
-there; the remaining outputs currently show the desktop background. Multi-output
-scene/video rendering, per-output wallpapers and per-output occlusion are known gaps.
+Multi-screen is implemented by a supervisor process (`we-native --serve <socket>`)
+that spawns one single-output worker per connected output
+(`we-native --serve <private-socket> --surface-output <connector>`). Each worker owns
+one `zwlr_layer_shell_v1` surface and its own renderer/video decoder, frame pacing,
+occlusion sleep and pointer handling, so scene, video and image wallpapers all render
+independently per output. The supervisor discovers outputs (`status.output_list` /
+`--list-outputs`), handles hot-plug, persists `screen_assignments.json`
+(`default` + per-screen overrides; old `last-applied` migrates to `default`) and proxies
+the control plane with optional `output` / `outputs` targeting. Workers die with the
+supervisor (`PR_SET_PDEATHSIG`); only the primary worker plays scene audio.
 
 Surfaces are created lazily: before the first `apply` the kernel holds no background
 surface at all, so it cannot fight another wallpaper daemon for the layer.
@@ -305,7 +318,8 @@ Steam tree. The same fallback is applied to `~/.cache/wallpaper-hub/last-applied
 |---|---|---|
 | `$XDG_CONFIG_HOME/cosmic/io.github.sunrise_valley.wallpaper_hub/v1/` | UI | settings, per-scene fps table, per-wallpaper colour and property overrides |
 | `$XDG_CACHE_HOME/wallpaper-hub/` (default `~/.cache/wallpaper-hub/`) | UI | workshop metadata cache, promo image cache, thumbnails |
-| `$XDG_CACHE_HOME/wallpaper-hub/last-applied` | kernel | the single "restore this after restart" record |
+| `$XDG_CACHE_HOME/wallpaper-hub/last-applied` | kernel | legacy single-screen "restore this after restart" record (migrated to `screen_assignments.json`'s `default`) |
+| `$XDG_DATA_HOME/wallpaper-hub/screen_assignments.json` | supervisor | default wallpaper + per-output overrides (`screens` map keyed by connector name) |
 | `$XDG_DATA_HOME/wallpaper-hub/library_dirs` (default `~/.local/share/wallpaper-hub/library_dirs`) | UI writes, kernel reads | the effective library roots, one per line |
 | `$XDG_RUNTIME_DIR/we-native.sock` | kernel | control socket |
 

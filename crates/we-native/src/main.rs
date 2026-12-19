@@ -76,6 +76,8 @@ mod watchdog;
 mod dump;
 mod slowloop;
 mod display_guard;
+/// 多屏 supervisor：每块输出一个单输出引擎 worker，代理控制面并持久化逐屏分配。
+mod supervisor;
 /// **合成后取帧**：`ext_image_copy_capture` 的 **output 会话** —— 抓的是**合成器合成之后**
 /// 的帧，与"壁纸自己再渲一遍"完全不同：屏幕上到底是什么，只有这一路能给出硬证据。
 mod ovdump;
@@ -442,7 +444,7 @@ mod serve {
     }
 
     pub struct Server {
-        rx: Receiver<(Cmd, UnixStream)>,
+        rx: Receiver<(Cmd, String, UnixStream)>,
         wake_rx: UnixStream,
         _wake_tx: UnixStream,
         _listener: UnixListener,
@@ -468,7 +470,10 @@ mod serve {
         pub fn start(path: &str) -> std::io::Result<Server> {
             let _ = std::fs::remove_file(path);
             let listener = UnixListener::bind(path)?;
-            let (tx, rx): (Sender<(Cmd, UnixStream)>, Receiver<(Cmd, UnixStream)>) = channel();
+            let (tx, rx): (
+                Sender<(Cmd, String, UnixStream)>,
+                Receiver<(Cmd, String, UnixStream)>,
+            ) = channel();
             let (wake_rx, wake_tx) = UnixStream::pair()?;
             let writer = wake_tx.try_clone()?;
 
@@ -491,7 +496,9 @@ mod serve {
                             }
                         }
                         let cmd = parse(&line);
-                        if tx.send((cmd, conn)).is_err() {
+                        // 原样保留命令行：多屏 supervisor 需要把同一条命令转发给
+                        // 选中屏幕的 worker，并从原始 JSON 里读 `outputs` 目标。
+                        if tx.send((cmd, line.trim().to_string(), conn)).is_err() {
                             return; // 主循环没了
                         }
                         // 写一字节唤醒主循环（写失败说明主循环没了，直接退出）
@@ -511,7 +518,7 @@ mod serve {
         }
 
         /// 取走所有已到的命令（顺便把唤醒字节读干净）
-        pub fn drain(&mut self) -> Vec<(Cmd, UnixStream)> {
+        pub fn drain(&mut self) -> Vec<(Cmd, String, UnixStream)> {
             let mut buf = [0u8; 64];
             // 读到没有为止（非阻塞：EAGAIN 就停）
             let _ = self.wake_rx.set_nonblocking(true);
@@ -534,7 +541,7 @@ mod serve {
     }
 
     /// 极简 JSON 取值（够用就好：字符串/裸值都吃，支持 \" 与 \\ 转义）
-    fn field(s: &str, key: &str) -> Option<String> {
+    pub fn field(s: &str, key: &str) -> Option<String> {
         let k = format!("\"{key}\"");
         let i = s.find(&k)?;
         let rest = &s[i + k.len()..];
@@ -605,6 +612,87 @@ mod serve {
             },
             other => Cmd::Unknown(other.unwrap_or("").to_string()),
         }
+    }
+
+    /// 多屏命令目标：`{"output":"DP-1"}` / `{"outputs":["DP-1","HDMI-A-1"]}` /
+    /// `{"outputs":"all"}`；字段缺失或 `"all"`/`"*"` ⇒ 全部屏幕。
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Target {
+        All,
+        Only(Vec<String>),
+    }
+
+    fn parse_string_array(s: &str, i: usize) -> Option<(Vec<String>, usize)> {
+        let bytes = s.as_bytes();
+        let mut i = i;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b'[') {
+            return None;
+        }
+        i += 1;
+        let mut out = Vec::new();
+        loop {
+            while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+                i += 1;
+            }
+            match bytes.get(i) {
+                Some(b']') => return Some((out, i + 1)),
+                Some(b'"') => {
+                    i += 1;
+                    let mut item = String::new();
+                    let mut esc = false;
+                    while i < bytes.len() {
+                        let ch = s[i..].chars().next()?;
+                        i += ch.len_utf8();
+                        if esc {
+                            match ch {
+                                'n' => item.push('\n'),
+                                't' => item.push('\t'),
+                                'r' => item.push('\r'),
+                                _ => item.push(ch),
+                            }
+                            esc = false;
+                        } else if ch == '\\' {
+                            esc = true;
+                        } else if ch == '"' {
+                            break;
+                        } else {
+                            item.push(ch);
+                        }
+                    }
+                    out.push(item);
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// 从原始命令行提取屏幕目标（供 supervisor 使用）。
+    pub fn parse_target(line: &str) -> Target {
+        let raw = field(line, "output").or_else(|| field(line, "outputs"));
+        if let Some(v) = raw {
+            let v = v.trim();
+            if v.is_empty() || v == "all" || v == "*" {
+                return Target::All;
+            }
+            return Target::Only(vec![v.to_string()]);
+        }
+        // 字符串版没命中时再找数组 `"outputs":[...]` / `"output":[...]`
+        for key in ["outputs", "output"] {
+            let pat = format!("\"{key}\":");
+            if let Some(pos) = line.find(&pat) {
+                let start = pos + pat.len();
+                if let Some((list, _)) = parse_string_array(line, start) {
+                    if list.is_empty() || list.iter().any(|x| x == "all" || x == "*") {
+                        return Target::All;
+                    }
+                    return Target::Only(list);
+                }
+            }
+        }
+        Target::All
     }
 
     /// 三态布尔字段：`true` / `false` / 没写（`None`）。
@@ -1145,6 +1233,12 @@ const NAMESPACE: &str = "we-native";
 /// 内核本身**无状态**是设计原则（界面发什么就执行什么、不记档）。但"重启后桌面空着"并不是
 /// 我们想要的"无状态"—— 持久单元把它拉起来之后应当自己回到上次那条。所以这里只记**一条
 /// 用户显式下发过的命令**，不猜、不推导任何偏好。
+/// worker 子进程（由多屏 supervisor 拉起）不读/不写 last-applied：
+/// 多屏分配由 supervisor 统一持久化到 screen_assignments.json。
+fn is_worker_process() -> bool {
+    std::env::var("WPHUB_WORKER").map(|v| v == "1").unwrap_or(false)
+}
+
 fn last_applied_file() -> std::path::PathBuf {
     let cache = std::env::var("XDG_CACHE_HOME")
         .ok()
@@ -1170,7 +1264,7 @@ fn save_last_applied(kind: &str, path: &str) {
 /// ⚠ 但"搬了个位置"≠"删了"：路径不存在时先按壁纸 id 到本地库根目录里找一次
 /// （壁纸从 Steam 工坊目录搬进 `~/Pictures/Wallpapers` 或旧的 `~/Templates` 就是这种情况），找到就把记录改成新路径
 /// —— 否则每次开机都会"桌面空着"，而壁纸其实好端端在那儿。
-fn read_last_applied() -> Option<(String, String)> {
+pub(crate) fn read_last_applied() -> Option<(String, String)> {
     let s = std::fs::read_to_string(last_applied_file()).ok()?;
     let mut it = s.lines();
     let kind = it.next()?.trim().to_string();
@@ -1281,6 +1375,13 @@ fn main() {
         .position(|a| a == "--serve")
         .and_then(|i| args.get(i + 1))
         .cloned();
+    // 多屏 worker 模式（supervisor 内部拉起）：只给指定输出建层壳表面。
+    // 不带这个参数时 `--serve` 走 supervisor，内部为每块输出各拉一个带此参数的 worker。
+    let surface_output = args
+        .iter()
+        .position(|a| a == "--surface-output")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
     // s2：scene 壁纸目录（自研渲染器直接渲它的 scene.pkg）
     let scene_arg = args
         .iter()
@@ -1323,6 +1424,22 @@ fn main() {
         println!("########## ffmpeg 解码探针：{path} → {w}x{h} BGRA，取 {n} 帧 ##########");
         video::probe(path, w, h, n);
         return;
+    }
+
+    // 多屏 supervisor：`--serve` 且不是 worker / 一次性媒体模式 ⇒ 由它按输出拉起
+    // `--surface-output` worker 子进程并代理控制面；每个 worker 仍是单输出引擎。
+    if let Some(path) = &serve_arg {
+        if surface_output.is_none()
+            && scene_arg.is_none()
+            && image_arg.is_none()
+            && video_arg.is_none()
+            && !track_only
+            && !list_only
+            && !args.iter().any(|a| a == "--globals")
+        {
+            let code = supervisor::run(path);
+            process::exit(code);
+        }
     }
 
     let conn = Connection::connect_to_env().expect("连不上 Wayland（WAYLAND_DISPLAY 设了吗）");
@@ -1506,6 +1623,8 @@ fn main() {
         shm,
         viewporter,
         pool,
+        target_output: surface_output.clone(),
+        audio_allowed: std::env::var("WE_OUTPUT_AUDIO").map(|v| v != "0").unwrap_or(true),
         surfaces: Vec::new(),
         retired: Vec::new(),
         image,
@@ -1747,7 +1866,7 @@ fn main() {
     // ⚠ 注意：属性覆盖表与帧率**已经**在这次 apply 里恢复了（`apply_source` 里调的
     // `restore_app_state` —— 见下面 ② 的注释），所以这里不能再补一次（会多打一行日志）。
     let mut restored_by_apply = false;
-    if serve_arg.is_some() {
+    if serve_arg.is_some() && !is_worker_process() {
         if let Some((kind, path)) = read_last_applied() {
             match std::os::unix::net::UnixStream::pair() {
                 // `_peer` 必须**留在作用域里**：提前丢掉会让 handle_cmd 的应答写入失败（EPIPE）
@@ -2109,7 +2228,7 @@ fn main() {
                     watchdog::set_phase(watchdog::PHASE_COMMAND);
                 }
                 slowloop::mark(we_scene_render::trace::Mark::CmdBegin);
-                for (c, conn) in cmds {
+                for (c, _raw, conn) in cmds {
                     if wall.handle_cmd(c, conn) {
                         println!("[控制面] 收到 quit，退出");
                         watchdog::park();
@@ -2233,6 +2352,10 @@ struct Wall {
     shm: Shm,
     viewporter: Option<SimpleGlobal<wp_viewporter::WpViewporter, 1>>,
     pool: SlotPool,
+    /// 多屏 worker 模式：只给这块输出建层壳表面（None = 全部输出）
+    target_output: Option<String>,
+    /// 多屏 worker 模式：是否允许播放场景声音（只有主屏 worker 打开）
+    audio_allowed: bool,
     surfaces: Vec<OutputSurface>,
     /// 换源时被换下来的旧层壳表面：**先不销毁**，让合成器继续显示旧壁纸最后一帧，
     /// 等新渲染器交出第一帧（或图片/视频首帧上屏）后再丢。直接销毁会露出黑底
@@ -2572,6 +2695,8 @@ struct WindowFacts {
     maximized: bool,
     activated: bool,
     minimized: bool,
+    /// 窗口所在输出名（Geometry 事件更新；多屏 worker 只统计自己输出上的窗口）
+    output_name: String,
     /// 有没有哪个输出上铺满了整块屏幕（geometry 覆盖）
     covers_output: bool,
     closed: bool,
@@ -2598,8 +2723,27 @@ impl Wall {
         };
         // ⚠ SCTK 的 `outputs` 返回**迭代器**（不是 Vec）⇒ 收一次再取第一块。
         let outs: Vec<_> = self.output_state.outputs().collect();
-        let Some(output) = outs.first().cloned() else {
-            return; // 输出还没来 ⇒ 下一帧再试
+        let output = if let Some(target) = &self.target_output {
+            // worker 模式：光标会话绑定自己的那块输出
+            let Some(o) = outs
+                .iter()
+                .find(|o| {
+                    self.output_state
+                        .info(o)
+                        .and_then(|i| i.name)
+                        .as_deref()
+                        == Some(target.as_str())
+                })
+                .cloned()
+            else {
+                return;
+            };
+            o
+        } else {
+            let Some(output) = outs.first().cloned() else {
+                return; // 输出还没来 ⇒ 下一帧再试
+            };
+            output
         };
         let n_out = outs.len();
         let name = self
@@ -2607,7 +2751,7 @@ impl Wall {
             .info(&output)
             .and_then(|i| i.name)
             .unwrap_or_else(|| "?".into());
-        if n_out > 1 {
+        if n_out > 1 && self.target_output.is_none() {
             eprintln!("[指针] 有 {n_out} 块输出，v1 只跟第一块（{name}）：其余屏上的指针暂不覆盖");
         }
         // 光标会话需要一个 `wl_pointer` 对象 —— 它只是标识"哪个指针"，**不需要**指针压在我们表面上。
@@ -2706,6 +2850,11 @@ fn normalize_global(x: f32, y: f32, base: (f32, f32)) -> (f32, f32) {
                 .info(&output)
                 .and_then(|i| i.name)
                 .unwrap_or_else(|| "?".into());
+            if let Some(target) = &self.target_output {
+                if name != *target {
+                    continue;
+                }
+            }
             let surface = self.compositor.create_surface(qh);
             let layer = self.layer_shell.create_layer_surface(
                 qh,
@@ -3310,7 +3459,7 @@ impl Wall {
         };
         // 实际出帧率（刷新吸附 + 自适应降档之后），供界面显示
         let eff_fps = 1e9 / self.scene_period().as_nanos().max(1) as f64;
-        format!(
+        let mut out = format!(
             "{{\"ok\":true,\"kind\":\"{kind}\",\"path\":\"{}\",\"playing\":{},\"suppressed\":{},\"user_paused\":{},\"frames\":{},\"decode_w\":{dw},\"decode_h\":{dh},\"outputs\":{},\"cpu_s\":{cpu_s:.2},\"rss_mb\":{:.1},\"fps\":{},\"eff_fps\":{:.2},\"pace_drop\":{},\"fps_req\":{},\"fps_min\":{},\"fps_max\":{},\"scene_time\":{:.3},\"sleep\":\"{}\",\"scale\":\"{}\",\"effects\":\"{}\",\"static\":{},\"time_scale\":{},\"volume\":{},\"volume_sink\":\"{}\",\"polls\":{},\"ticks\":{},\"wl_wakes\":{},\"cmd_wakes\":{},\"last_to\":{},\"poll_err\":{},\"p_npos\":{},\"p_nzero\":{},\"p_nerr\":{},\"p_to0\":{},\"to_hist\":{:?},\"due_asked\":{},\"due_true\":{},\"audio_tracks\":{},\"audio_playing\":{},\"mouse\":\"{}\",\"mouse_events\":{},\"mouse_src\":\"{}\",\"pointer_events\":{},\"mouse_enter\":{},\"mouse_leave\":{},\"mouse_motion\":{},\"mouse_input\":{},\"pointer_bound\":{},\"pointer_global_ok\":{},\"pointer_global_ready\":{},\"pointer_global_events\":{},\"pointer_global_enter\":{},\"mouse_wl\":\"{}\",\"mouse_cs\":\"{}\",\"audio\":\"{}\",\"audio_sink\":\"{}\",\"cm_total\":{},\"cm_seen\":{},\"cb_done\":{},\"cb_gated\":{},\"cb_timeouts\":{},\"cb_gap_p50\":{:.1},\"cb_gap_p95\":{:.1},\"frame_cb\":{},\"ovcap\":\"{}\",\"commit_pending_ms\":{}}}",
             serve::jesc(&path),
             self.video_path.is_some() || self.scene_path.is_some(),
@@ -3392,7 +3541,35 @@ impl Wall {
             self.commit_pending_since
                 .map(|t| t.elapsed().as_millis())
                 .unwrap_or(0)
-        )
+        );
+        // 多屏 supervisor 通过 worker 的 output_list 发现输出热插拔
+        // （worker 的 Wayland 连接能看到全部输出，即使它自己只给一块建表面）。
+        if let Some(body) = out.strip_suffix('}') {
+            out = format!(
+                "{body},\"output_list\":{}}}",
+                self.output_list_json()
+            );
+        }
+        out
+    }
+
+    /// 当前连接看到的所有输出名（JSON 字符串数组）。
+    fn output_list_json(&self) -> String {
+        let mut names = Vec::new();
+        for output in self.output_state.outputs() {
+            if let Some(info) = self.output_state.info(&output) {
+                if let Some(name) = info.name {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        let body: Vec<String> = names
+            .iter()
+            .map(|n| format!("\"{}\"", serve::jesc(n)))
+            .collect();
+        format!("[{}]", body.join(","))
     }
 
     /// `status.audio` 的那一行：渲染器报的采集状态 + **当前跟哪个 sink**（本次新增）。
@@ -3495,8 +3672,11 @@ impl Wall {
             serve::Cmd::Apply { kind, path } => match self.apply_source(&kind, &path) {
                 Ok(()) => (
                     {
-                        // 记下来，供持久单元下次开机自动恢复（见 last_applied_file）
-                        save_last_applied(&kind, &path);
+                        // 记下来，供持久单元下次开机自动恢复（见 last_applied_file）。
+                        // 多屏 worker 不写：分配由 supervisor 的 screen_assignments.json 管。
+                        if !is_worker_process() {
+                            save_last_applied(&kind, &path);
+                        }
                         format!(
                             "{{\"ok\":true,\"applied\":\"{}\",\"kind\":\"{}\"}}",
                             serve::jesc(&path),
@@ -5170,7 +5350,7 @@ impl Wall {
                     // 配乐（scene 的 sound 对象）：换场景时重建；同一场景（比如换 scale 重建渲染器）
                     // 就不重来，免得切歌/重播。音轨在 Drop 里收掉，不留孤儿播放器。
                     let same_scene = self.audio_for.as_deref() == Some(dir.as_str());
-                    if !same_scene {
+                    if self.audio_allowed && !same_scene {
                         self.audio = None;
                         self.audio_for = None;
                         match audio::Player::prepare(
@@ -5197,6 +5377,10 @@ impl Wall {
                                 println!("[音频] 场景音频 {vol}% 没落地：{e}");
                             }
                         }
+                    } else if !self.audio_allowed {
+                        // 非主屏 worker：不播场景声音（避免多屏各自出声）
+                        self.audio = None;
+                        self.audio_for = None;
                     }
                 }
                 Err(e) => {
@@ -6392,10 +6576,20 @@ impl Wall {
     /// 用于交帧长期挂起时的判定：这种"盖住"不一定会触发睡眠策略（默认档只认全屏），
     /// 但合成器可能已经不再给背景层送 frame callback ⇒ 不能把"交帧没回来"当成
     /// 合成器死了去退出。
+    fn window_on_target(&self, f: &WindowFacts) -> bool {
+        match &self.target_output {
+            Some(target) => f.output_name.is_empty() || f.output_name == *target,
+            None => true,
+        }
+    }
+
     fn any_window_covering(&self) -> bool {
         self.windows.iter().any(|(_, facts)| {
             let f = facts.lock().unwrap_or_else(|e| e.into_inner());
-            !f.closed && !f.minimized && (f.fullscreen || f.maximized || f.covers_output)
+            self.window_on_target(&f)
+                && !f.closed
+                && !f.minimized
+                && (f.fullscreen || f.maximized || f.covers_output)
         })
     }
 
@@ -6422,6 +6616,9 @@ impl Wall {
         let mut who = String::new();
         for (_, facts) in &self.windows {
             let f = facts.lock().unwrap();
+            if !self.window_on_target(&f) {
+                continue;
+            }
             if let Some(r) = sleep_reason(&f, &self.sleep_mode, self.sleep_on_maximized) {
                 if reason.is_none() {
                     reason = Some(r);
@@ -6594,13 +6791,21 @@ impl Dispatch<ct::zcosmic_toplevel_handle_v1::ZcosmicToplevelHandleV1, Arc<Mutex
                     height,
                 } => {
                     // 铺满整块输出 = 也算"全屏"（有些窗口不报 fullscreen 状态）
-                    if let Some((ow, oh)) = state
-                        .output_state
-                        .info(&output)
-                        .and_then(|i| i.logical_size)
-                    {
-                        f.covers_output =
-                            x <= 2 && y <= 2 && width >= ow - 4 && height >= oh - 4;
+                    let info = state.output_state.info(&output);
+                    let oname = info.as_ref().and_then(|i| i.name.clone());
+                    if let Some(n) = oname.clone() {
+                        f.output_name = n;
+                    }
+                    if let Some((ow, oh)) = info.as_ref().and_then(|i| i.logical_size) {
+                        let applies_here = state
+                            .target_output
+                            .as_deref()
+                            .map_or(true, |t| oname.as_deref() == Some(t));
+                        f.covers_output = applies_here
+                            && x <= 2
+                            && y <= 2
+                            && width >= ow - 4
+                            && height >= oh - 4;
                     }
                 }
                 Event::Closed => {

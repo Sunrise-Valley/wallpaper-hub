@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+### Added — 多显示器支持
+
+* 内核改为多屏 supervisor + 每块输出一个单输出 worker：每块屏幕独立渲染
+  scene / video / image、独立配速、独立遮挡休眠和逐屏状态；`apply` 支持
+  `outputs` 目标，省略或 `"all"` 表示复制到所有屏幕并更新默认，指定屏幕名则只改
+  该屏幕；`unassign` 可恢复「跟随默认」。新增 `screen_assignments.json` 持久化
+  默认与逐屏绑定，旧 `last-applied` 自动迁移；热插拔保留绑定、worker 意外退出自动拉起。
+* 控制面 `status` 新增 `screens` 数组（主屏字段保持兼容）；`set` / `set-prop` /
+  `mouse` 支持 `output` / `outputs` 定向。Hub 设置页新增「显示器」卡片（跟随默认 /
+  复制到全部），详情面板在多屏时显示「仅 <屏幕名>」按钮；属性/色彩/帧率下发按
+  屏幕定向，启动同步逐屏恢复。场景/视频音频只由主屏 worker 播放。
+
 ### Changed — 应用 ID
 
 * 应用 ID 调整为 `io.github.sunrise_valley.wallpaper_hub`：按 Flathub 对

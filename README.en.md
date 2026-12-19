@@ -140,9 +140,11 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
 - The test corpus is limited; not every workshop wallpaper is reproduced exactly. Report
   issues with the workshop id.
 - Wayland only; GNOME can only use the hub UI, X11 is unsupported.
-- Multi-monitor: image wallpapers are drawn on every output; scene/video currently
-  render on the first output only. Multi-output sync, per-output wallpapers and
-  per-output occlusion sleep are not implemented yet.
+- Multi-monitor: copy-to-all is the default, and each screen can also have its own
+  wallpaper (`status.screens` / control-plane `outputs` targets). Each output renders,
+  paces and sleep-gates independently; spanning a single wallpaper across screens and
+  per-screen property overrides are not implemented yet, and scene/video audio plays
+  from the primary output only.
 - Some scenes reference built-in shaders/models. None are bundled and no installation
   directory is read automatically; set `WE_ASSETS_DIR` to a directory you are allowed
   to use if needed. When running through the systemd service, put
