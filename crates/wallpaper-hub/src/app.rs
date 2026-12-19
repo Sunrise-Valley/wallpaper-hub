@@ -1931,6 +1931,9 @@ impl cosmic::Application for AppModel {
                                     &format!("启动同步（屏幕 {}）", s.name),
                                 );
                             }
+                            // 多屏分支即使所有屏幕暂时空闲（path 为空）也算同步完成，
+                            // 否则每个 status tick 都会重跑整段启动同步（刷日志/重复下发）。
+                            self.perf_synced = true;
                         }
                         // 取景模式也补一次：它是几何设置（跟四项分开存），内核重启后同样得知道
                         let fit = if self.config.fit_mode.is_empty() {
