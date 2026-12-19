@@ -120,7 +120,8 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
   scene clock and upload as dynamic textures (`WE_VIDEO_TEX=0` disables).
 - **Audio response**: 16-band PipeWire/PulseAudio spectrum.
 - **Occlusion sleep**: fullscreen windows/lock screen stop rendering and pause ffmpeg;
-  CPU usage drops close to zero.
+  CPU usage drops close to zero. Supported on COSMIC, wlroots (sway / Hyprland / Wayfire)
+  and KDE Plasma (KWin), evaluated independently per output on multi-screen setups.
 - **Downloads**: native Steam protocol with QR login, quarantine plus structural
   validation, four concurrent jobs with per-job cancel.
 - **Offline rendering**: deterministic single-frame output for comparison and

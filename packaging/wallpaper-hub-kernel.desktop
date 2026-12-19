@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Wallpaper Hub Kernel
+Comment=Layer-shell wallpaper kernel (KWin window-state permission entry)
+Exec=/usr/bin/we-native
+Terminal=false
+NoDisplay=true
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management

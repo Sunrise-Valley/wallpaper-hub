@@ -113,6 +113,11 @@ install -m 0644 packaging/systemd/wallpaper-hub.service \
 # Desktop entry + icon (single source of truth: the crate's resources/).
 install -m 0644 crates/wallpaper-hub/resources/app.desktop \
   "$STAGE/usr/share/applications/io.github.sunrise_valley.wallpaper_hub.desktop"
+# KWin ≤ 6.7 only announces org_kde_plasma_window_management to executables whose
+# .desktop Exec matches and lists it in X-KDE-Wayland-Interfaces. Hidden entry:
+# never shown in launchers, only read by KWin's permission lookup.
+install -m 0644 packaging/wallpaper-hub-kernel.desktop \
+  "$STAGE/usr/share/applications/wallpaper-hub-kernel.desktop"
 install -m 0644 crates/wallpaper-hub/resources/app.metainfo.xml \
   "$STAGE/usr/share/metainfo/io.github.sunrise_valley.wallpaper_hub.metainfo.xml"
 install -m 0644 crates/wallpaper-hub/resources/icons/hicolor/scalable/apps/icon.svg \
@@ -136,11 +141,13 @@ if command -v appstreamcli >/dev/null 2>&1; then
   fi
 fi
 if command -v desktop-file-validate >/dev/null 2>&1; then
-  if ! desktop-file-validate \
+  for desktop in \
       "$STAGE/usr/share/applications/io.github.sunrise_valley.wallpaper_hub.desktop" \
-      >/dev/null 2>&1; then
-    log "warning: desktop-file-validate reported problems"
-  fi
+      "$STAGE/usr/share/applications/wallpaper-hub-kernel.desktop"; do
+    if ! desktop-file-validate "$desktop" >/dev/null 2>&1; then
+      log "warning: desktop-file-validate reported problems in $(basename "$desktop")"
+    fi
+  done
 fi
 
 # Docs required by policy (§12.5): copyright + upstream docs.

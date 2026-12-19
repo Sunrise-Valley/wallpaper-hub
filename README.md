@@ -108,7 +108,9 @@ systemctl --user enable --now wallpaper-hub.service
 - **视频贴图**：`.tex` 内嵌 MP4 按场景时钟逐帧解码并上传为动态贴图（`WE_VIDEO_TEX=0`
   可关闭）。
 - **音频响应**：PipeWire/PulseAudio 16 段频谱。
-- **遮挡休眠**：全屏窗口/锁屏时停止渲染并暂停 ffmpeg，CPU 占用接近零。
+- **遮挡休眠**：全屏窗口/锁屏时停止渲染并暂停 ffmpeg，CPU 占用接近零；
+  支持 COSMIC、wlroots（sway / Hyprland / Wayfire 等）与 KDE Plasma（KWin），
+  多屏时逐屏独立判断。
 - **下载**：Steam 原生协议扫码登录，内容先落隔离目录，通过结构校验才入库；
   最多 4 个并发任务，可逐任务取消。
 - **离线渲染**：`we-scene-render` 单帧输出，便于对拍和回归测试。

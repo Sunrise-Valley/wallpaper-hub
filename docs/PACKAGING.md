@@ -24,7 +24,11 @@ is added when the three files are collected for a release.
   reference engine shaders/models work out of the box. These files are proprietary to
   Wallpaper Engine and are not MIT-licensed; see `we-assets/README.md` and
   `THIRD_PARTY_NOTICES.md`.
-- desktop entry, AppStream metadata (`/usr/share/metainfo/`), hicolor icon,
+- desktop entry, hidden `wallpaper-hub-kernel.desktop`
+  (`Exec=/usr/bin/we-native`, `X-KDE-Wayland-Interfaces=org_kde_plasma_window_management`
+  for KWin ≤ 6.7 occlusion-sleep permission; custom builds get an equivalent user-level
+  entry auto-written on KDE sessions), AppStream metadata
+  (`/usr/share/metainfo/`), hicolor icon,
   manual pages under `/usr/share/man/man1/`, and
   README/CHANGELOG/ARCHITECTURE/COMPATIBILITY/SECURITY and
   `THIRD_PARTY_NOTICES.md` under `/usr/share/doc/wallpaper-hub/`.

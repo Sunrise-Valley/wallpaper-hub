@@ -6,6 +6,23 @@
 
 ## [Unreleased]
 
+### Added — KDE / wlroots 遮挡休眠
+
+* 遮挡休眠不再只支持 COSMIC：启动时按合成器选择一种窗口状态协议——
+  COSMIC `zcosmic_toplevel_info_v1`、wlroots `zwlr_foreign_toplevel_manager_v1`
+  （sway / Hyprland / Wayfire 等，state 含 fullscreen/maximized/minimized 与
+  output_enter/output_leave）、KDE Plasma `org_kde_plasma_window_management`
+  v17–18（`window_with_uuid` / `get_window_by_uuid` / `state_changed` /
+  `geometry` 绝对逻辑坐标 / `unmapped`，`get_stacking_order` 兜底去重）。
+  多屏 worker 按输出过滤窗口：wlroots 用 output_enter/leave，KDE 用窗口几何与
+  `zxdg_output_v1` 输出逻辑矩形匹配。旧版 KWin（≤6.7）通过包内隐藏的
+  `/usr/share/applications/wallpaper-hub-kernel.desktop` 声明
+  `X-KDE-Wayland-Interfaces=org_kde_plasma_window_management` 授权；内核在 KDE
+  会话启动时还会读取自身规范可执行路径，若系统条目未覆盖（源码/自定义前缀安装）
+  则自动写入用户级 `$XDG_DATA_HOME/applications/wallpaper-hub-kernel.desktop`
+  并调用 `kbuildsycoca6/5` 刷新 KService 索引，无需用户手动配置；
+  新增单元测试覆盖 wlroots 状态数组、KDE 位域状态、多输出几何匹配与 KDE 授权条目。
+
 ### Added — 官方内置资产随包
 
 * 用户下载的 Wallpaper Engine 官方内置 `assets/`（shaders / effects / materials /

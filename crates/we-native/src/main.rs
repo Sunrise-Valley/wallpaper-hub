@@ -89,6 +89,22 @@ use std::io::Write as _;
 use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 use smithay_client_toolkit::globals::GlobalData;
+// wlroots 的 foreign-toplevel 协议（sway / Hyprland / Wayfire 等）
+use wayland_protocols_wlr::foreign_toplevel::v1::client::{
+    zwlr_foreign_toplevel_handle_v1,
+    zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
+    zwlr_foreign_toplevel_manager_v1,
+    zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1,
+};
+// KDE Plasma 的窗口管理协议（KWin 不实现 ext/wlr foreign-toplevel）
+use wayland_protocols_plasma::plasma_window_management::client::{
+    org_kde_plasma_stacking_order,
+    org_kde_plasma_stacking_order::OrgKdePlasmaStackingOrder,
+    org_kde_plasma_window,
+    org_kde_plasma_window::OrgKdePlasmaWindow,
+    org_kde_plasma_window_management,
+    org_kde_plasma_window_management::OrgKdePlasmaWindowManagement,
+};
 
 // ── 视频解码：ffmpeg 子进程 → 原始 BGRA 帧（b3）──────────────────────
 // 资源政策：
@@ -1426,6 +1442,11 @@ fn main() {
         return;
     }
 
+    // 读会话/可执行路径自行判断：KDE 旧版 KWin 只把窗口状态协议通告给在 .desktop 里
+    // 声明过的可执行文件。这里在连 Wayland **之前**确保用户级授权条目存在并刷新
+    // KService 缓存，定制/源码安装也不用手改配置。
+    ensure_kde_window_interface_grant();
+
     // 多屏 supervisor：`--serve` 且不是 worker / 一次性媒体模式 ⇒ 由它按输出拉起
     // `--surface-output` worker 子进程并代理控制面；每个 worker 仍是单输出引擎。
     if let Some(path) = &serve_arg {
@@ -1507,36 +1528,115 @@ fn main() {
     }
     let pool = SlotPool::new(512 * 512 * 4, &shm).expect("建 wl_shm 池失败");
 
-    // 窗口身份来源：自己绑 ext_foreign_toplevel_list_v1（版本 1..=1，同 COSMIC client-toolkit 的做法）
-    let foreign_list = match globals.bind::<ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1, Wall, GlobalData>(
-        &qh,
-        1..=1,
-        GlobalData,
-    ) {
-        Ok(l) => {
-            eprintln!("[ok] ext_foreign_toplevel_list_v1 可用（窗口身份来源）");
-            Some(l)
-        }
-        Err(e) => {
-            eprintln!("[警告] 拿不到 ext_foreign_toplevel_list_v1（{e}）");
-            None
-        }
+    // 先绑 wl_output / zxdg_output_manager_v1，再绑窗口状态协议：wlroots 发
+    // output_enter 时只给**已经绑过该输出**的客户端发 wl_output 对象，顺序反了会
+    // 丢掉初始窗口的输出归属（多屏过滤就失效了）；同时 KDE 几何匹配也要用到
+    // 输出逻辑矩形。
+    let output_state = OutputState::new(&globals, &qh);
+
+    // 窗口状态来源（遮挡休眠）按优先级选一个：
+    //   1. COSMIC：ext_foreign_toplevel_list_v1 + zcosmic_toplevel_info_v1
+    //   2. wlroots：zwlr_foreign_toplevel_manager_v1（sway/Hyprland/Wayfire…）
+    //   3. KDE Plasma：org_kde_plasma_window_management（KWin 不实现前两者）
+    // 只绑一个来源，避免同一批窗口被重复跟踪。
+    let global_list = globals.contents().clone_list();
+    let global_ver = |iface: &str| {
+        global_list
+            .iter()
+            .find(|g| g.interface == iface)
+            .map(|g| g.version)
     };
-    // 窗口状态来源（zcosmic_toplevel_info_v1 v2；COSMIC 不提供 wlr-foreign-toplevel）
-    let ct_info = match globals.bind::<ct::zcosmic_toplevel_info_v1::ZcosmicToplevelInfoV1, Wall, GlobalData>(
-        &qh,
-        2..=3,
-        GlobalData,
-    ) {
-        Ok(info) => {
-            eprintln!("[ok] zcosmic_toplevel_info_v1 可用（全屏/最大化状态来源）");
-            Some(info)
+    let mut foreign_list: Option<ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1> = None;
+    let mut ct_info: Option<ct::zcosmic_toplevel_info_v1::ZcosmicToplevelInfoV1> = None;
+    let mut wlr_manager: Option<ZwlrForeignToplevelManagerV1> = None;
+    let mut kde_manager: Option<OrgKdePlasmaWindowManagement> = None;
+    let mut sleep_source = "";
+    if global_ver("ext_foreign_toplevel_list_v1").is_some()
+        && global_ver("zcosmic_toplevel_info_v1").map_or(false, |v| v >= 2)
+    {
+        let list = globals.bind::<ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1, Wall, GlobalData>(
+            &qh,
+            1..=1,
+            GlobalData,
+        );
+        let info = globals.bind::<ct::zcosmic_toplevel_info_v1::ZcosmicToplevelInfoV1, Wall, GlobalData>(
+            &qh,
+            2..=3,
+            GlobalData,
+        );
+        match (list, info) {
+            (Ok(l), Ok(i)) => {
+                eprintln!("[ok] zcosmic_toplevel_info_v1 可用（全屏/最大化状态来源）");
+                foreign_list = Some(l);
+                ct_info = Some(i);
+                sleep_source = "cosmic";
+            }
+            (l, i) => eprintln!(
+                "[警告] COSMIC 窗口协议绑定失败（list={} info={}）",
+                l.is_ok(),
+                i.is_ok()
+            ),
         }
-        Err(e) => {
-            eprintln!("[警告] 拿不到 zcosmic_toplevel_info_v1（{e}）：全屏检测不可用");
-            None
+    }
+    if sleep_source.is_empty() {
+        if let Some(ver) = global_ver("zwlr_foreign_toplevel_manager_v1") {
+            match globals.bind::<ZwlrForeignToplevelManagerV1, Wall, GlobalData>(&qh, 1..=3, GlobalData) {
+                Ok(m) => {
+                    eprintln!(
+                        "[ok] zwlr_foreign_toplevel_manager_v1 v{} 可用（全屏/最大化状态来源）",
+                        ver.min(m.version())
+                    );
+                    if ver < 2 {
+                        eprintln!(
+                            "[警告] zwlr_foreign_toplevel_manager_v1 版本 <2：合成器不会报告 fullscreen 状态"
+                        );
+                    }
+                    wlr_manager = Some(m);
+                    sleep_source = "wlr";
+                }
+                Err(e) => eprintln!("[警告] zwlr_foreign_toplevel_manager_v1 绑定失败（{e}）"),
+            }
         }
-    };
+    }
+    if sleep_source.is_empty() {
+        if let Some(ver) = global_ver("org_kde_plasma_window_management") {
+            if ver < 17 {
+                eprintln!(
+                    "[警告] org_kde_plasma_window_management v{ver} 太旧（需要 ≥17）：KDE 全屏检测不可用"
+                );
+            } else {
+                match globals.bind::<OrgKdePlasmaWindowManagement, Wall, GlobalData>(
+                    &qh,
+                    17..=18,
+                    GlobalData,
+                ) {
+                    Ok(m) => {
+                        eprintln!(
+                            "[ok] org_kde_plasma_window_management 可用（KDE 全屏/最大化状态来源）"
+                        );
+                        kde_manager = Some(m);
+                        sleep_source = "kde";
+                    }
+                    Err(e) => {
+                        eprintln!("[警告] org_kde_plasma_window_management 绑定失败（{e}）")
+                    }
+                }
+            }
+        }
+    }
+    if sleep_source.is_empty() {
+        // KWin ≤ 6.7 只对 .desktop 里声明了 X-KDE-Wayland-Interfaces 的可执行文件通告该全局；
+        // 6.8+ 对非沙盒客户端默认放行。这里给出可执行的排查提示。
+        let kde_like = std::env::var("XDG_CURRENT_DESKTOP")
+            .map(|v| v.to_uppercase().contains("KDE"))
+            .unwrap_or(false)
+            || global_ver("org_kde_plasma_shell").is_some();
+        if kde_like {
+            eprintln!("[警告] 仍未拿到 org_kde_plasma_window_management（启动时已自动检查/注册 KDE 授权条目；沙盒客户端如 Flatpak 会被 KWin 拒绝，或系统缺少 kbuildsycoca6/5 导致应用索引未刷新）：全屏检测不可用");
+        } else {
+            eprintln!("[警告] 没有可用的窗口状态协议（zcosmic / wlr / KDE 都没有）：全屏检测不可用");
+        }
+    }
 
     // ── 鼠标输入源：wl_seat → wl_pointer ────────────────────────
     // 我们的层壳表面在 **Background 层**、输入区为空 ⇒ 合成器不会把指针事件发给我们
@@ -1617,7 +1717,7 @@ fn main() {
 
     let mut wall = Wall {
         registry_state: RegistryState::new(&globals),
-        output_state: OutputState::new(&globals, &qh),
+        output_state,
         compositor,
         layer_shell,
         shm,
@@ -1632,6 +1732,11 @@ fn main() {
         foreign_list,
         ct_info,
         windows: Vec::new(),
+        wlr_manager,
+        wlr_windows: Vec::new(),
+        kde_manager,
+        kde_windows: Vec::new(),
+        kde_uuids: std::collections::HashSet::new(),
         suppressed: false,
         video: None,
         video_path: video_arg.clone(),
@@ -1814,6 +1919,15 @@ fn main() {
 
     // 注意：不要在这里（收到 info 对象的 done 之前）就调 get_cosmic_toplevel ——
     // 时序不对会被合成器判为 malformed message。跟踪由 info 对象的 done 事件触发。
+
+    // KDE：bind 时 KWin 会补发已有窗口的 window_with_uuid，但再要一次 stacking order
+    // 可兜住其他实现/漏发事件；新出现的窗口靠 window_with_uuid / stacking_order_changed_2。
+    if let Some(mgr) = wall.kde_manager.clone() {
+        if let Some(qh) = wall.qh.clone() {
+            let pending = Arc::new(Mutex::new(Vec::new()));
+            mgr.get_stacking_order(&qh, pending);
+        }
+    }
 
     if list_only {
         println!("显示器：");
@@ -2375,6 +2489,17 @@ struct Wall {
     ct_info: Option<ct::zcosmic_toplevel_info_v1::ZcosmicToplevelInfoV1>,
     /// 每个窗口一组事实，多个 Arc 共享给 wayland 的对象 user-data
     windows: Vec<(ExtForeignToplevelHandleV1, Arc<Mutex<WindowFacts>>)>,
+    /// wlroots 窗口列表管理器（必须持有代理以持续收事件）
+    #[allow(dead_code)]
+    wlr_manager: Option<ZwlrForeignToplevelManagerV1>,
+    /// wlroots 窗口：句柄 + 事实（事件里按句柄找 facts）
+    wlr_windows: Vec<(ZwlrForeignToplevelHandleV1, Arc<Mutex<WindowFacts>>)>,
+    /// KDE 窗口管理管理器（发 get_window_by_uuid / get_stacking_order）
+    kde_manager: Option<OrgKdePlasmaWindowManagement>,
+    /// KDE 窗口：句柄 + 事实（事件 user-data 直接带 facts）
+    kde_windows: Vec<(OrgKdePlasmaWindow, Arc<Mutex<WindowFacts>>)>,
+    /// 已跟踪的 KDE 窗口 UUID（window_with_uuid 与 stacking order 会重复提到同一窗口）
+    kde_uuids: std::collections::HashSet<String>,
     /// 是否应该"睡觉"（正式：有全屏或铺满整屏的窗口）
     suppressed: bool,
     /// b3：视频解码器（ffmpeg 子进程）；None = 静态图片模式
@@ -2686,7 +2811,7 @@ struct Wall {
     due_true: u64,
 }
 
-/// 我们关心的窗口事实（由 zcosmic_toplevel_handle_v1 的事件填充）
+/// 我们关心的窗口事实（由各合成器协议的事件填充）
 #[derive(Default, Debug, Clone)]
 struct WindowFacts {
     title: String,
@@ -2695,10 +2820,15 @@ struct WindowFacts {
     maximized: bool,
     activated: bool,
     minimized: bool,
-    /// 窗口所在输出名（Geometry 事件更新；多屏 worker 只统计自己输出上的窗口）
-    output_name: String,
-    /// 有没有哪个输出上铺满了整块屏幕（geometry 覆盖）
+    /// 窗口所在的输出名（COSMIC Geometry / KDE geometry / wlr output_enter）；
+    /// 空 = 未知（按所有输出处理）；多屏 worker 只统计与自己输出有交集的窗口
+    outputs: Vec<String>,
+    /// 有没有哪个输出上铺满了整块屏幕（geometry 覆盖；wlroots 协议无几何，靠 fullscreen 状态）
     covers_output: bool,
+    /// KDE：窗口 UUID（用于关闭时从去重表移除）
+    uuid: String,
+    /// KDE：是否已收到 initial_state（首批事件成组，避免中途重算造成睡→醒抖动）
+    initialized: bool,
     closed: bool,
 }
 
@@ -6063,6 +6193,121 @@ fn no_sleep() -> bool {
     std::env::var("WE_NO_SLEEP").is_ok()
 }
 
+// ── KDE 旧版 KWin 的窗口状态协议授权（自动检测 + 自注册）─────────────────────
+/// 用户级隐藏桌面项文件名（不进启动器，只供 KWin 的权限查询按 Exec 匹配）。
+const KDE_GRANT_FILE: &str = "wallpaper-hub-kernel.desktop";
+const KDE_GRANT_INTERFACE: &str = "org_kde_plasma_window_management";
+
+fn kde_desktop_value_matches(v: &str) -> bool {
+    let u = v.to_ascii_uppercase();
+    u.contains("KDE") || u.contains("PLASMA")
+}
+
+fn running_on_kde_session() -> bool {
+    ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .any(|v| kde_desktop_value_matches(&v))
+        || std::env::var("KDE_FULL_SESSION")
+            .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+            .unwrap_or(false)
+}
+
+/// Desktop Entry 的 Exec 参数转义（路径含空格/特殊字符时加双引号；`%` 写成 `%%`）。
+fn desktop_exec_quote(path: &str) -> String {
+    let plain = !path.is_empty()
+        && path.chars().all(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '"' | '\'' | '\\' | '`' | '$' | '%' | ';' | '&' | '|' | '<' | '>' | '(' | ')' | '*' | '?' | '#' | '~'
+                )
+        });
+    if plain {
+        return path.to_string();
+    }
+    let mut out = String::from("\"");
+    for c in path.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '`' => out.push_str("\\`"),
+            '$' => out.push_str("\\$"),
+            '%' => out.push_str("%%"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn kde_grant_desktop_content(exec_path: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Wallpaper Hub Kernel\nComment=Layer-shell wallpaper kernel (KWin window-state permission entry)\nExec={}\nTerminal=false\nNoDisplay=true\nX-KDE-Wayland-Interfaces={KDE_GRANT_INTERFACE}\n",
+        desktop_exec_quote(exec_path)
+    )
+}
+
+/// 在 KDE 会话里保证用户级 `.desktop` 授权条目指向**当前可执行文件**：
+/// * 打包安装（`/usr/bin/we-native`）只需系统级条目，若内容一致且没有用户覆盖就不写文件；
+/// * 自定义/源码安装时写 `$XDG_DATA_HOME/applications/wallpaper-hub-kernel.desktop`
+///   并用 `kbuildsycoca6/5` 刷新 KService 缓存（KWin ≤ 6.7 的权限查询读的是它）；
+/// * 文件已是最新则什么都不做（worker 并发启动也只读不写）。
+fn ensure_kde_window_interface_grant() {
+    if !running_on_kde_session() {
+        return;
+    }
+    let exe = std::env::current_exe().ok();
+    let exe = match exe {
+        Some(e) => e.canonicalize().unwrap_or(e),
+        None => return,
+    };
+    let Some(exe_str) = exe.to_str() else {
+        return;
+    };
+    let desired = kde_grant_desktop_content(exe_str);
+    let app_dir = paths::xdg_data_home().join("applications");
+    let user = app_dir.join(KDE_GRANT_FILE);
+    let user_text = std::fs::read_to_string(&user).ok();
+    if user_text.as_deref() == Some(desired.as_str()) {
+        return;
+    }
+    if user_text.is_none() {
+        let system = std::path::Path::new("/usr/share/applications").join(KDE_GRANT_FILE);
+        if std::fs::read_to_string(&system).ok().as_deref() == Some(desired.as_str()) {
+            return;
+        }
+    }
+    if let Err(e) = std::fs::create_dir_all(&app_dir) {
+        eprintln!("[警告] KDE 自动授权：建不了 {}（{e}）", app_dir.display());
+        return;
+    }
+    // 先写临时文件再改名：并发启动的多个进程不会读到半截条目。
+    let tmp = app_dir.join(format!(".{KDE_GRANT_FILE}.{}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, &desired).and_then(|_| std::fs::rename(&tmp, &user)) {
+        let _ = std::fs::remove_file(&tmp);
+        eprintln!("[警告] KDE 自动授权：写不了 {}（{e}）", user.display());
+        return;
+    }
+    println!(
+        "[KDE] 已自动写入窗口状态协议授权：{}（Exec={exe_str}）",
+        user.display()
+    );
+    // 只在真的改写授权条目时重建一次 KSycoca，让当前 Wayland 连接即可看到该全局。
+    for tool in ["kbuildsycoca6", "kbuildsycoca5"] {
+        match std::process::Command::new(tool)
+            .arg("--noincremental")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => break,
+        }
+    }
+}
+
 /// cover 裁切：从 (fw,fh) 里裁出与 (pw,ph) 同比例的矩形（供 wp_viewport.set_source）
 fn cover_crop(fw: u32, fh: u32, pw: u32, ph: u32) -> (f64, f64, f64, f64) {
     let target = pw as f64 / ph as f64;
@@ -6571,26 +6816,152 @@ fn sleep_reason(f: &WindowFacts, mode: &str, legacy_max_flag: bool) -> Option<&'
     None
 }
 
+/// wlroots `zwlr_foreign_toplevel_handle_v1.state`：数组元素为本机字节序 u32。
+/// 0=maximized 1=minimized 2=activated 3=fullscreen（每次给完整状态集）。
+fn apply_wlr_states(f: &mut WindowFacts, raw: &[u8]) {
+    f.fullscreen = false;
+    f.maximized = false;
+    f.activated = false;
+    f.minimized = false;
+    for chunk in raw.chunks_exact(4) {
+        let v = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        match v {
+            0 => f.maximized = true,
+            1 => f.minimized = true,
+            2 => f.activated = true,
+            3 => f.fullscreen = true,
+            _ => {}
+        }
+    }
+}
+
+/// KDE `org_kde_plasma_window_management.state` 位掩码（state_changed 给完整位域）
+const KDE_STATE_ACTIVE: u32 = 0x1;
+const KDE_STATE_MINIMIZED: u32 = 0x2;
+const KDE_STATE_MAXIMIZED: u32 = 0x4;
+const KDE_STATE_FULLSCREEN: u32 = 0x8;
+
+fn apply_kde_state(f: &mut WindowFacts, flags: u32) {
+    f.activated = flags & KDE_STATE_ACTIVE != 0;
+    f.minimized = flags & KDE_STATE_MINIMIZED != 0;
+    f.maximized = flags & KDE_STATE_MAXIMIZED != 0;
+    f.fullscreen = flags & KDE_STATE_FULLSCREEN != 0;
+}
+
+/// 窗口输出集合是否与当前 worker 的目标输出相交（空集合 = 未知，按所有输出处理）。
+fn outputs_match_target(outputs: &[String], target: Option<&str>) -> bool {
+    match target {
+        Some(target) => outputs.is_empty() || outputs.iter().any(|o| o == target),
+        None => true,
+    }
+}
+
+/// 把 KDE 的绝对逻辑坐标窗口几何匹配到输出，并判断是否铺满该输出。
+/// outputs: `(输出名, (x, y, w, h))`。
+fn apply_kde_geometry(
+    f: &mut WindowFacts,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    outputs: &[(String, (i32, i32, i32, i32))],
+) {
+    if width == 0 || height == 0 {
+        f.outputs.clear();
+        f.covers_output = false;
+        return;
+    }
+    let x2 = x as i64 + width as i64;
+    let y2 = y as i64 + height as i64;
+    let mut best: Option<(String, i64, (i32, i32, i32, i32))> = None;
+    for (name, orect) in outputs {
+        let (ox, oy, ow, oh) = *orect;
+        let ox2 = ox as i64 + ow as i64;
+        let oy2 = oy as i64 + oh as i64;
+        let iw = (x2.min(ox2) - (x as i64).max(ox as i64)).max(0);
+        let ih = (y2.min(oy2) - (y as i64).max(oy as i64)).max(0);
+        let area = iw * ih;
+        if area > 0 && best.as_ref().map_or(true, |(_, b, _)| area > *b) {
+            best = Some((name.clone(), area, *orect));
+        }
+    }
+    match best {
+        Some((name, _, (ox, oy, ow, oh))) => {
+            let tol = 4i64;
+            f.outputs = vec![name];
+            f.covers_output = x as i64 <= ox as i64 + tol
+                && y as i64 <= oy as i64 + tol
+                && x2 >= ox as i64 + ow as i64 - tol
+                && y2 >= oy as i64 + oh as i64 - tol;
+        }
+        None => {
+            f.outputs.clear();
+            f.covers_output = false;
+        }
+    }
+}
+
 impl Wall {
+    /// 当前输出的逻辑矩形 `(名称, (x, y, w, h))`：KDE 窗口几何是绝对坐标，用它匹配输出。
+    fn output_logical_rects(&self) -> Vec<(String, (i32, i32, i32, i32))> {
+        let mut out = Vec::new();
+        for output in self.output_state.outputs() {
+            let Some(info) = self.output_state.info(&output) else {
+                continue;
+            };
+            let Some(name) = info.name.clone() else {
+                continue;
+            };
+            let (x, y) = info.logical_position.unwrap_or(info.location);
+            let size = info.logical_size.or_else(|| {
+                let m = info
+                    .modes
+                    .iter()
+                    .find(|m| m.current)
+                    .or_else(|| info.modes.iter().find(|m| m.preferred))?;
+                let (mut w, mut h) = m.dimensions;
+                match info.transform {
+                    wayland_client::protocol::wl_output::Transform::_90
+                    | wayland_client::protocol::wl_output::Transform::_270
+                    | wayland_client::protocol::wl_output::Transform::Flipped90
+                    | wayland_client::protocol::wl_output::Transform::Flipped270 => {
+                        std::mem::swap(&mut w, &mut h);
+                    }
+                    _ => {}
+                }
+                let scale = info.scale_factor.max(1);
+                Some((w / scale, h / scale))
+            });
+            if let Some((w, h)) = size {
+                if w > 0 && h > 0 {
+                    out.push((name, (x, y, w, h)));
+                }
+            }
+        }
+        out
+    }
+
     /// 是否有**没最小化**的窗口盖住了壁纸（全屏 / 最大化 / 几何铺满）。
     /// 用于交帧长期挂起时的判定：这种"盖住"不一定会触发睡眠策略（默认档只认全屏），
     /// 但合成器可能已经不再给背景层送 frame callback ⇒ 不能把"交帧没回来"当成
     /// 合成器死了去退出。
     fn window_on_target(&self, f: &WindowFacts) -> bool {
-        match &self.target_output {
-            Some(target) => f.output_name.is_empty() || f.output_name == *target,
-            None => true,
-        }
+        outputs_match_target(&f.outputs, self.target_output.as_deref())
     }
 
     fn any_window_covering(&self) -> bool {
-        self.windows.iter().any(|(_, facts)| {
-            let f = facts.lock().unwrap_or_else(|e| e.into_inner());
-            self.window_on_target(&f)
-                && !f.closed
-                && !f.minimized
-                && (f.fullscreen || f.maximized || f.covers_output)
-        })
+        self.windows
+            .iter()
+            .map(|(_, f)| f)
+            .chain(self.wlr_windows.iter().map(|(_, f)| f))
+            .chain(self.kde_windows.iter().map(|(_, f)| f))
+            .any(|facts| {
+                let f = facts.lock().unwrap_or_else(|e| e.into_inner());
+                self.window_on_target(&f)
+                    && !f.closed
+                    && !f.minimized
+                    && (f.fullscreen || f.maximized || f.covers_output)
+            })
     }
 
     /// 解除"交帧长期未回收"的静态冻结（窗口恢复/用户显式操作时）。
@@ -6614,8 +6985,14 @@ impl Wall {
     fn recompute_suppression(&mut self) {
         let mut reason: Option<&'static str> = None;
         let mut who = String::new();
-        for (_, facts) in &self.windows {
-            let f = facts.lock().unwrap();
+        for facts in self
+            .windows
+            .iter()
+            .map(|(_, f)| f)
+            .chain(self.wlr_windows.iter().map(|(_, f)| f))
+            .chain(self.kde_windows.iter().map(|(_, f)| f))
+        {
+            let f = facts.lock().unwrap_or_else(|e| e.into_inner());
             if !self.window_on_target(&f) {
                 continue;
             }
@@ -6712,6 +7089,101 @@ mod sleep_tests {
             Some("最大化")
         );
     }
+
+    #[test]
+    fn wlr_state_array_sets_and_clears_flags() {
+        let mut f = WindowFacts::default();
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&3u32.to_ne_bytes()); // fullscreen
+        raw.extend_from_slice(&0u32.to_ne_bytes()); // maximized
+        raw.extend_from_slice(&2u32.to_ne_bytes()); // activated
+        apply_wlr_states(&mut f, &raw);
+        assert!(f.fullscreen);
+        assert!(f.maximized);
+        assert!(f.activated);
+        assert!(!f.minimized);
+        // 下一次 state 事件是完整集合：旧标记必须清掉
+        apply_wlr_states(&mut f, &[]);
+        assert!(!f.fullscreen && !f.maximized && !f.activated && !f.minimized);
+    }
+
+    #[test]
+    fn kde_state_bitfield_maps_to_flags() {
+        let mut f = WindowFacts::default();
+        apply_kde_state(&mut f, KDE_STATE_ACTIVE | KDE_STATE_FULLSCREEN);
+        assert!(f.activated && f.fullscreen);
+        assert!(!f.maximized && !f.minimized);
+        apply_kde_state(&mut f, KDE_STATE_MINIMIZED | KDE_STATE_MAXIMIZED);
+        assert!(f.minimized && f.maximized);
+        assert!(!f.activated && !f.fullscreen);
+    }
+
+    #[test]
+    fn kde_geometry_matches_output_and_detects_full_cover() {
+        let outputs = vec![
+            ("HDMI-A-1".to_string(), (0, 0, 1920, 1080)),
+            ("DP-1".to_string(), (1920, 0, 2560, 1440)),
+        ];
+        let mut f = WindowFacts::default();
+        // 副屏全屏（副屏原点不在 0,0：绝对坐标匹配）
+        apply_kde_geometry(&mut f, 1920, 0, 2560, 1440, &outputs);
+        assert_eq!(f.outputs, vec!["DP-1".to_string()]);
+        assert!(f.covers_output);
+        // 主屏普通窗口
+        apply_kde_geometry(&mut f, 100, 100, 800, 600, &outputs);
+        assert_eq!(f.outputs, vec!["HDMI-A-1".to_string()]);
+        assert!(!f.covers_output);
+        // 面板占位的最大化几何不算铺满（默认档不睡，maximized 档睡）
+        apply_kde_geometry(&mut f, 0, 32, 1920, 1048, &outputs);
+        assert_eq!(f.outputs, vec!["HDMI-A-1".to_string()]);
+        assert!(!f.covers_output);
+        // 跨屏窗口按重叠面积归到较大的那块屏
+        apply_kde_geometry(&mut f, 1700, 100, 800, 600, &outputs);
+        assert_eq!(f.outputs, vec!["DP-1".to_string()]);
+        assert!(!f.covers_output);
+        // 边框/少量容差仍算铺满
+        apply_kde_geometry(&mut f, -1, -1, 1922, 1082, &outputs);
+        assert_eq!(f.outputs, vec!["HDMI-A-1".to_string()]);
+        assert!(f.covers_output);
+    }
+
+    #[test]
+    fn target_output_filtering() {
+        let none: Vec<String> = Vec::new();
+        assert!(outputs_match_target(&none, Some("HDMI-A-1")));
+        assert!(outputs_match_target(&none, None));
+        let dp = vec!["DP-1".to_string()];
+        assert!(!outputs_match_target(&dp, Some("HDMI-A-1")));
+        assert!(outputs_match_target(&dp, Some("DP-1")));
+        assert!(outputs_match_target(&dp, None));
+    }
+
+    #[test]
+    fn kde_grant_entry_matches_packaged_desktop_file() {
+        let generated = kde_grant_desktop_content("/usr/bin/we-native");
+        let packaged = include_str!("../../../packaging/wallpaper-hub-kernel.desktop");
+        assert_eq!(generated, packaged);
+    }
+
+    #[test]
+    fn kde_grant_exec_quotes_awkward_paths() {
+        let content = kde_grant_desktop_content("/opt/my apps/we-native");
+        assert!(content.contains("Exec=\"/opt/my apps/we-native\"\n"));
+        let pct = kde_grant_desktop_content("/tmp/100%/we-native");
+        assert!(pct.contains("Exec=\"/tmp/100%%/we-native\"\n"));
+        let plain = kde_grant_desktop_content("/usr/local/bin/we-native");
+        assert!(plain.contains("Exec=/usr/local/bin/we-native\n"));
+    }
+
+    #[test]
+    fn kde_session_detection_values() {
+        assert!(kde_desktop_value_matches("KDE"));
+        assert!(kde_desktop_value_matches("KDE:Plasma"));
+        assert!(kde_desktop_value_matches("plasmawayland"));
+        assert!(!kde_desktop_value_matches("GNOME"));
+        assert!(!kde_desktop_value_matches("COSMIC"));
+        assert!(!kde_desktop_value_matches("sway"));
+    }
 }
 
 impl Dispatch<ct::zcosmic_toplevel_info_v1::ZcosmicToplevelInfoV1, GlobalData> for Wall {
@@ -6794,7 +7266,7 @@ impl Dispatch<ct::zcosmic_toplevel_handle_v1::ZcosmicToplevelHandleV1, Arc<Mutex
                     let info = state.output_state.info(&output);
                     let oname = info.as_ref().and_then(|i| i.name.clone());
                     if let Some(n) = oname.clone() {
-                        f.output_name = n;
+                        f.outputs = vec![n];
                     }
                     if let Some((ow, oh)) = info.as_ref().and_then(|i| i.logical_size) {
                         let applies_here = state
@@ -6876,6 +7348,247 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for Wall {
 }
 
 // 列表事件里产生的句柄对象，user-data 用 （与上面的 Dispatch 一致）
+
+// ── wlroots：zwlr_foreign_toplevel_manager_v1（sway / Hyprland / Wayfire…）────
+impl Dispatch<ZwlrForeignToplevelManagerV1, GlobalData> for Wall {
+    fn event(
+        state: &mut Wall,
+        _: &ZwlrForeignToplevelManagerV1,
+        event: zwlr_foreign_toplevel_manager_v1::Event,
+        _: &GlobalData,
+        _: &Connection,
+        _: &QueueHandle<Wall>,
+    ) {
+        use zwlr_foreign_toplevel_manager_v1::Event;
+        match event {
+            Event::Toplevel { toplevel } => {
+                if state.wlr_windows.iter().any(|(h, _)| h == &toplevel) {
+                    return;
+                }
+                let facts = Arc::new(Mutex::new(WindowFacts::default()));
+                state.wlr_windows.push((toplevel, facts));
+                println!(
+                    "[窗口] 开始跟踪（wlroots，共 {} 个）",
+                    state.wlr_windows.len()
+                );
+            }
+            Event::Finished => println!("[窗口] wlroots 窗口列表协议结束"),
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(Wall, ZwlrForeignToplevelManagerV1, [
+        zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ZwlrForeignToplevelHandleV1, ())
+    ]);
+}
+
+impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Wall {
+    fn event(
+        state: &mut Wall,
+        handle: &ZwlrForeignToplevelHandleV1,
+        event: zwlr_foreign_toplevel_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Wall>,
+    ) {
+        use zwlr_foreign_toplevel_handle_v1::Event;
+        if let Event::Closed = event {
+            state.wlr_windows.retain(|(h, _)| h != handle);
+            handle.destroy();
+            println!("[窗口] 关闭（wlroots，剩 {} 个）", state.wlr_windows.len());
+            state.recompute_suppression();
+            return;
+        }
+        let facts = match state.wlr_windows.iter().find(|(h, _)| h == handle) {
+            Some((_, facts)) => facts.clone(),
+            None => return,
+        };
+        let mut recompute = false;
+        match event {
+            Event::Title { title } => {
+                facts.lock().unwrap().title = title;
+            }
+            Event::AppId { app_id } => {
+                facts.lock().unwrap().app_id = app_id;
+            }
+            Event::OutputEnter { output } => {
+                let name = state.output_state.info(&output).and_then(|i| i.name);
+                if let Some(name) = name {
+                    let mut f = facts.lock().unwrap();
+                    if !f.outputs.contains(&name) {
+                        f.outputs.push(name);
+                    }
+                }
+            }
+            Event::OutputLeave { output } => {
+                let name = state.output_state.info(&output).and_then(|i| i.name);
+                if let Some(name) = name {
+                    let mut f = facts.lock().unwrap();
+                    f.outputs.retain(|o| o != &name);
+                }
+            }
+            Event::State { state: raw } => {
+                let mut f = facts.lock().unwrap();
+                apply_wlr_states(&mut f, &raw);
+                println!(
+                    "[状态] {:<28} fullscreen={:<5} maximized={:<5} activated={:<5} minimized={}",
+                    if f.title.is_empty() { f.app_id.clone() } else { f.title.clone() },
+                    f.fullscreen,
+                    f.maximized,
+                    f.activated,
+                    f.minimized
+                );
+            }
+            // 协议把 title/app_id/output/state 成组发完后再发 done：这一刻统一重算
+            Event::Done => recompute = true,
+            _ => {}
+        }
+        if recompute {
+            state.recompute_suppression();
+        }
+    }
+}
+
+// ── KDE Plasma：org_kde_plasma_window_management ──────────────────────────────
+// KWin 不实现 zcosmic/wlr foreign-toplevel，但提供自己的窗口管理协议：
+// * bind v17+ 后，KWin 对已有窗口补发 window_with_uuid；新窗口也发该事件。
+// * 我们用 get_window_by_uuid 为每个窗口建一个 org_kde_plasma_window 对象，收它的
+//   state_changed（完整位域，含 fullscreen/maximized/minimized）、geometry（绝对逻辑坐标）
+//   与 unmapped（销毁）。
+// * get_stacking_order 作兜底（防止某些实现 bind 时不补发已有窗口）；
+//   stacking_order_changed_2 时再拉一次，按 UUID 去重。
+impl Wall {
+    fn kde_track_uuid(&mut self, uuid: String, qh: &QueueHandle<Wall>) {
+        if uuid.is_empty() || self.kde_uuids.contains(&uuid) {
+            return;
+        }
+        let Some(mgr) = self.kde_manager.clone() else {
+            return;
+        };
+        self.kde_uuids.insert(uuid.clone());
+        let facts = Arc::new(Mutex::new(WindowFacts {
+            uuid: uuid.clone(),
+            ..Default::default()
+        }));
+        let handle = mgr.get_window_by_uuid(uuid, qh, facts.clone());
+        self.kde_windows.push((handle, facts));
+        println!(
+            "[窗口] 开始跟踪（KDE，共 {} 个）",
+            self.kde_windows.len()
+        );
+    }
+}
+
+impl Dispatch<OrgKdePlasmaWindowManagement, GlobalData> for Wall {
+    fn event(
+        state: &mut Wall,
+        _: &OrgKdePlasmaWindowManagement,
+        event: org_kde_plasma_window_management::Event,
+        _: &GlobalData,
+        _: &Connection,
+        qh: &QueueHandle<Wall>,
+    ) {
+        use org_kde_plasma_window_management::Event;
+        match event {
+            Event::WindowWithUuid { uuid, .. } => state.kde_track_uuid(uuid, qh),
+            Event::StackingOrderChanged2 => {
+                if let Some(mgr) = state.kde_manager.clone() {
+                    let pending = Arc::new(Mutex::new(Vec::new()));
+                    mgr.get_stacking_order(qh, pending);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<OrgKdePlasmaStackingOrder, Arc<Mutex<Vec<String>>>> for Wall {
+    fn event(
+        state: &mut Wall,
+        _: &OrgKdePlasmaStackingOrder,
+        event: org_kde_plasma_stacking_order::Event,
+        pending: &Arc<Mutex<Vec<String>>>,
+        _: &Connection,
+        qh: &QueueHandle<Wall>,
+    ) {
+        use org_kde_plasma_stacking_order::Event;
+        match event {
+            Event::Window { uuid } => pending.lock().unwrap().push(uuid),
+            Event::Done => {
+                let uuids = std::mem::take(&mut *pending.lock().unwrap());
+                for uuid in uuids {
+                    state.kde_track_uuid(uuid, qh);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<OrgKdePlasmaWindow, Arc<Mutex<WindowFacts>>> for Wall {
+    fn event(
+        state: &mut Wall,
+        handle: &OrgKdePlasmaWindow,
+        event: org_kde_plasma_window::Event,
+        facts: &Arc<Mutex<WindowFacts>>,
+        _: &Connection,
+        _: &QueueHandle<Wall>,
+    ) {
+        use org_kde_plasma_window::Event;
+        if let Event::Unmapped = event {
+            let uuid = {
+                let mut f = facts.lock().unwrap();
+                f.closed = true;
+                f.uuid.clone()
+            };
+            state.kde_windows.retain(|(h, _)| h != handle);
+            if !uuid.is_empty() {
+                state.kde_uuids.remove(&uuid);
+            }
+            handle.destroy();
+            println!("[窗口] 关闭（KDE，剩 {} 个）", state.kde_windows.len());
+            state.recompute_suppression();
+            return;
+        }
+        let mut recompute = false;
+        {
+            let mut f = facts.lock().unwrap();
+            match event {
+                Event::TitleChanged { title } => f.title = title,
+                Event::AppIdChanged { app_id } => f.app_id = app_id,
+                Event::StateChanged { flags } => {
+                    apply_kde_state(&mut f, flags);
+                    println!(
+                        "[状态] {:<28} fullscreen={:<5} maximized={:<5} activated={:<5} minimized={}",
+                        if f.title.is_empty() { f.app_id.clone() } else { f.title.clone() },
+                        f.fullscreen,
+                        f.maximized,
+                        f.activated,
+                        f.minimized
+                    );
+                    if f.initialized {
+                        recompute = true;
+                    }
+                }
+                Event::Geometry { x, y, width, height } => {
+                    let outputs = state.output_logical_rects();
+                    apply_kde_geometry(&mut f, x, y, width, height, &outputs);
+                    if f.initialized {
+                        recompute = true;
+                    }
+                }
+                Event::InitialState => {
+                    f.initialized = true;
+                    recompute = true;
+                }
+                _ => {}
+            }
+        }
+        if recompute {
+            state.recompute_suppression();
+        }
+    }
+}
 
 impl ProvidesRegistryState for Wall {
     fn registry(&mut self) -> &mut RegistryState {

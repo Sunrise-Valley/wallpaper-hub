@@ -52,6 +52,27 @@ live wallpaper feature as unsupported.
   not implemented. Scene/video audio plays from the primary output only; non-primary
   outputs use `wl_pointer` for pointer-driven effects (the global cursor session is
   attached to the primary output).
+- Occlusion sleep is implemented per compositor protocol: COSMIC
+  (`zcosmic_toplevel_info_v1`), wlroots (`zwlr_foreign_toplevel_manager_v1`, e.g. sway /
+  Hyprland / Wayfire), and KDE Plasma (`org_kde_plasma_window_management`). GNOME has
+  none of these and never creates a wallpaper surface anyway.
+- On KDE Plasma, KWin 6.8+ allows `org_kde_plasma_window_management` to ordinary
+  (non-sandboxed) clients. KWin ≤ 6.7 only announces it when the executable matches a
+  `.desktop` file whose `Exec=` is an absolute path and whose
+  `X-KDE-Wayland-Interfaces=` lists `org_kde_plasma_window_management`; the Debian
+  package installs hidden `/usr/share/applications/wallpaper-hub-kernel.desktop`
+  (`Exec=/usr/bin/we-native`) for this. On a KDE session `we-native` also checks its
+  own canonical executable path before connecting: for custom/source builds it writes
+  `$XDG_DATA_HOME/applications/wallpaper-hub-kernel.desktop` automatically and
+  refreshes KService with `kbuildsycoca6`/`kbuildsycoca5` when available, so no manual
+  configuration or relogin is needed. KWin denies restricted interfaces to sandboxed
+  clients (for example Flatpak), so KDE occlusion sleep is not available inside a
+  sandbox.
+- Multi-output occlusion sleep matches each window to its output: wlroots reports the
+  outputs a toplevel occupies, KDE matches the window's absolute geometry against
+  output logical rectangles, and COSMIC uses the geometry event's output. KWin's
+  implementation broadcasts window events to every bound client, so the one-worker-per-
+  output model still tracks per-output state.
 - The mini properties panel and “activate window” path are most complete on COSMIC.
 - Multi-output, fractional scaling and hot-plug behaviour depend on the compositor.
 

@@ -245,7 +245,31 @@ immediately overwritten.
 ### 4.3 Sleep and occlusion
 
 The kernel tracks whether a fullscreen (or, optionally, maximized) toplevel covers each
-output, using the compositor's toplevel list. When covered:
+output, choosing one compositor protocol at startup (in priority order):
+
+* **COSMIC** — `ext_foreign_toplevel_list_v1` for identity plus
+  `zcosmic_toplevel_info_v1` for `state` and `geometry`.
+* **wlroots** (sway, Hyprland, Wayfire, …) — `zwlr_foreign_toplevel_manager_v1`
+  v1–3. Each handle's `state` array (maximized/minimized/activated/fullscreen) and
+  `output_enter`/`output_leave` set are collected until `done`; multi-output workers
+  ignore windows that are not on their output.
+* **KDE Plasma** (KWin) — `org_kde_plasma_window_management` bound at v17–18
+  (`get_window_by_uuid` + `state_changed` bitfield + `geometry` in absolute logical
+  coordinates; `unmapped` closes). `window_with_uuid` enumerates existing windows on
+  bind, and `get_stacking_order` / `stacking_order_changed_2` act as a UUID-deduplicated
+  fallback. KWin 6.8+ allows this interface to non-sandboxed clients; KWin ≤ 6.7 only
+  announces it to executables matching a `.desktop` `Exec` that lists
+  `X-KDE-Wayland-Interfaces=org_kde_plasma_window_management`. The Debian package ships
+  hidden `wallpaper-hub-kernel.desktop` (`Exec=/usr/bin/we-native`) for that case; for
+  custom/source builds `we-native` detects a KDE session at startup and, when the
+  packaged entry does not already match its canonical executable path, writes a
+  user-level `$XDG_DATA_HOME/applications/wallpaper-hub-kernel.desktop` pointing at
+  itself and refreshes KService (`kbuildsycoca6`/`kbuildsycoca5`) before connecting to
+  Wayland. No user configuration is required.
+  Multi-output workers match the window's absolute geometry against each output's
+  `zxdg_output_v1` logical rectangle (falling back to `wl_output.geometry` + mode/scale).
+
+When covered:
 
 * the render loop stops scheduling frames,
 * the ffmpeg child for video wallpapers gets `SIGSTOP` (so decoding truly stops, not just
