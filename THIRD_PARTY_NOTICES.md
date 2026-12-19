@@ -18,6 +18,20 @@ inside a user's Wallpaper Engine installation carry their own license notices
 (for example `SIL Open Font License.txt`). Wallpaper Hub is not affiliated with
 Valve or Wallpaper Engine.
 
+## Bundled FFmpeg runtime
+
+The Debian package bundles a private FFmpeg 8.0.1 runtime under
+`/usr/lib/wallpaper-hub/` (`libavcodec.so.62`, `libavformat.so.62`, `libavutil.so.60`,
+`libswresample.so.6`, `libswscale.so.9`, `libavfilter.so.11`, plus the `ffmpeg` and
+`ffprobe` executables). It is built from
+<https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz> in Ubuntu 24.04 with
+`--disable-gpl --disable-nonfree --disable-network --enable-vaapi` and is licensed under
+**LGPL-2.1-or-later**; the license texts, version and rebuild recipe
+(`packaging/ffmpeg/Dockerfile`, `packaging/ffmpeg/build-bundle.sh`) are shipped in
+`/usr/share/doc/wallpaper-hub/ffmpeg/`. It is bundled so video/audio decoding works
+without a system ffmpeg/libav installation; it is not covered by the project's MIT
+license.
+
 ## Vendored source files
 
 ### waywallen protobuf definitions

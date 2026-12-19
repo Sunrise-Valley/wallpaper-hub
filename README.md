@@ -113,7 +113,7 @@ systemctl --user enable --now wallpaper-hub.service
   属性可实时编辑，脚本属性执行内嵌 JavaScript（带资源上限）。
 - **播放控制**：逐壁纸帧率（24–60）、时间倍率（0.25–3.0）、音量/静音；
   换壁纸不黑屏。
-- **视频/图片**：ffmpeg 解码，可选进程内 VAAPI 零拷贝；图片保持宽高比。
+- **视频/图片**：安装包内置私有 FFmpeg（LGPL，不依赖系统 ffmpeg），可选进程内 VAAPI 零拷贝；图片保持宽高比。
 - **视频贴图**：`.tex` 内嵌 MP4 按场景时钟逐帧解码并上传为动态贴图（`WE_VIDEO_TEX=0`
   可关闭）。
 - **音频响应**：PipeWire/PulseAudio 16 段频谱。

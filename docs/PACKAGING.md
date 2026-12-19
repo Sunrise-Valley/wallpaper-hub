@@ -1,22 +1,28 @@
 # Packaging
 
-The project ships one Debian package per target ABI. They are **not interchangeable**:
-the kernel links against the target distribution's ffmpeg sonames and glibc.
+The project ships **one universal Debian package** per version (once a legal release is
+cut; historical 1.1.7 and earlier releases had per-target packages):
 
 | Target | Release asset name | Dependencies |
 |---|---|---|
-| Debian 13 (trixie) | `wallpaper-hub_<version>_amd64_debian13.deb` | `libav*61`, glibc ≥ 2.39 |
-| Kubuntu 24.04 | `wallpaper-hub_<version>_amd64_kubuntu24.04.deb` | `libav*60`, glibc ≥ 2.39 |
-| Debian forky/sid (COSMIC test environment) | `wallpaper-hub_<version>_amd64_forky-cosmic.deb` | `libav*63`, glibc ≥ 2.43 |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_<version>_amd64.deb` | glibc ≥ 2.39, libva2, libdrm2, Wayland/XKB/EGL/Vulkan |
 
-`build-deb.sh` always writes `dist/wallpaper-hub_<version>_amd64.deb`; the target suffix
-is added when the three files are collected for a release.
+The package bundles its own **private FFmpeg runtime** under `/usr/lib/wallpaper-hub/`
+(shared libraries + `ffmpeg`/`ffprobe`, built once from the pinned LGPL FFmpeg source in
+an Ubuntu 24.04 Docker image). `we-native` links to the private libraries with
+RUNPATH `$ORIGIN/../lib/wallpaper-hub`, so there is no dependency on the host's
+`libav*60/61/62/63` packages or an `ffmpeg` executable. Building on the oldest supported
+glibc baseline (Ubuntu 24.04, glibc 2.39) keeps the binary forward-compatible across
+Debian 13, Ubuntu 24.04/24.10/25.04/25.10/26.04 and forky.
 
 ## Package contents
 
 - `/usr/bin/wallpaper-hub` — libcosmic front-end.
 - `/usr/bin/we-native` — layer-shell kernel.
 - `/usr/bin/we-ctl` — control-plane CLI (Python 3).
+- `/usr/lib/wallpaper-hub/` — private FFmpeg 8.0.1 runtime (`libav*`/`libsw*`, `ffmpeg`,
+  `ffprobe`; LGPL-2.1-or-later, license texts under
+  `/usr/share/doc/wallpaper-hub/ffmpeg/`).
 - `/usr/lib/systemd/user/wallpaper-hub.service` and
   `wallpaper-native-kernel.service`.
 - **No Wallpaper Engine assets are bundled.** Scenes that reference engine built-in
@@ -36,35 +42,33 @@ is added when the three files are collected for a release.
 - `Depends` is computed by `dpkg-shlibdeps`; `libegl1` and `libvulkan1` are added
   explicitly because they are loaded with `dlopen`.
 
-## Native build
+## Build
 
-Run the build on a machine whose libraries match the target:
+1. Build the private FFmpeg runtime in Docker (Ubuntu 24.04, pinned source + SHA-256,
+   LGPL config, RUNPATH `$ORIGIN` on every private library/tool):
 
-```sh
-./packaging/build-deb.sh
-```
+   ```sh
+   packaging/ffmpeg/build-bundle.sh        # -> scratch/ffmpeg-bundle/{include,lib,bin,licenses}
+   ```
 
-The script:
+2. Build the package in an **Ubuntu 24.04** environment (Docker/rootfs/bwrap; glibc 2.39
+   baseline) so the ELF and bundled runtime remain forward-compatible:
 
-1. builds `we-native` and `wallpaper-hub` in release mode;
-2. stages the binaries, units, desktop file and docs;
-3. computes `Depends` with `dpkg-shlibdeps`;
-4. writes `dist/wallpaper-hub_<version>_amd64.deb`.
+   ```sh
+   ./packaging/build-deb.sh
+   ```
+
+   The script uses `FFMPEG_DEV_ROOT=scratch/ffmpeg-bundle`, links with RUNPATH
+   `$ORIGIN/../lib/wallpaper-hub`, stages the private libraries/tools, computes `Depends`
+   with `dpkg-shlibdeps` (ignoring private libavs and keeping their real system deps such
+   as `libva2`/`libdrm2`), and writes `dist/wallpaper-hub_<version>_amd64.deb`.
 
 `dist/` is git-ignored. The default version comes from
 `crates/wallpaper-hub/Cargo.toml`; `VERSION=` overrides it for local test builds.
-
-## Cross-distribution builds
-
-A package built on forky is not installable on Debian 13 or Kubuntu 24.04. For each
-target, build inside a rootfs/chroot/container/VM of that release (a `bwrap` sandbox
-works) with the matching `libav*-dev` headers. Keep the build artifacts out of the
-source tree, for example by setting `CARGO_TARGET_DIR` to a directory inside the
-sandbox.
-
-The renderer's `build.rs` reads the major versions from the ffmpeg headers, so the
-same source tree links correctly against `libav*60`, `61` or `63` when the headers
-match.
+Smoke-test the artifact by extracting it (`dpkg-deb -x`) and running
+`usr/bin/we-native --version` plus `--video-probe` with `PATH=/nonexistent`; the private
+libs/tools must load from `usr/lib/wallpaper-hub/` alone. Historical per-target package
+builds (Debian 13 / Kubuntu 24.04 / forky) are obsolete.
 
 ## Release checklist
 
@@ -75,8 +79,8 @@ match.
 2. Move the `[Unreleased]` notes in `CHANGELOG.md` to the new version.
 3. Run the tests in each crate (`cargo test --locked`; the Steam live tests are
    ignored by default).
-4. Build all three packages on their matching targets.
-5. Verify each package (replace `<version>` with the version you built):
+4. Build the FFmpeg bundle (`packaging/ffmpeg/build-bundle.sh`) and one universal package on Ubuntu 24.04.
+5. Verify the package (replace `<version>` with the version you built):
    ```sh
    dpkg-deb -f <deb> Package Version Architecture Depends
    dpkg-deb -x <deb> /tmp/pkg && strings /tmp/pkg/usr/bin/wallpaper-hub | grep -F '<version>'
@@ -85,7 +89,7 @@ match.
    ```
 6. Record the SHA-256 of each `.deb`.
 7. Commit, create an annotated tag, push `main` and the tag.
-8. Create a GitHub Release and attach the three `.deb` files. Do not commit `dist/`.
+8. Create a GitHub Release and attach the single `.deb`. Do not commit `dist/`.
 
 ## Reproducibility
 

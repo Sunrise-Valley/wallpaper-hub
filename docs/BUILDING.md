@@ -17,8 +17,12 @@ This page covers a source build. For package targets and release steps see
 | `gcc`, `ar` | `build-essential` | renderer's `build.rs` |
 | XKB, Vulkan, udev, OpenSSL | `libxkbcommon-dev libvulkan-dev libudev-dev libssl-dev` | UI (libcosmic) |
 
-`scripts/install-dev-deps.sh` installs the UI-side set with `apt-get`. The ffmpeg headers
-are separate because the renderer links against the *sonames* the system actually ships.
+`scripts/install-dev-deps.sh` installs the UI-side set with `apt-get`. For packaged
+builds the renderer links against the **private FFmpeg runtime** built by
+`packaging/ffmpeg/build-bundle.sh` (Docker, Ubuntu 24.04, LGPL); point
+`FFMPEG_DEV_ROOT` at `scratch/ffmpeg-bundle` (layout `include/` + `lib/`). For plain
+source builds you can instead use the system dev packages below (the renderer links
+against the *sonames* the system actually ships).
 `build.rs` reads `LIBAVCODEC_VERSION_MAJOR` / `LIBAVFORMAT_VERSION_MAJOR` /
 `LIBAVUTIL_VERSION_MAJOR` from the headers instead of hardcoding them (ffmpeg 6 ships
 `60/60/58`, ffmpeg 7 `61/61/59`, ffmpeg 9 `63/63/61`, so a hardcoded set only links on
@@ -33,8 +37,8 @@ ffmpeg headers rather than hand-written FFI, because `AVCodecContext` field layo
 between ffmpeg releases.
 
 If the headers are not in the default prefix, point `FFMPEG_DEV_ROOT` at a prefix that
-contains `usr/include/x86_64-linux-gnu/libavcodec/avcodec.h` and
-`usr/lib/x86_64-linux-gnu/libav*.so*`:
+contains either `include/libavcodec/avcodec.h` + `lib/libav*.so*` (bundled layout) or
+`usr/include/x86_64-linux-gnu/libavcodec/avcodec.h` + `usr/lib/x86_64-linux-gnu/libav*.so*`:
 
 ```sh
 # without root: unpack the -dev .debs into a local prefix

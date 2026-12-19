@@ -30,6 +30,9 @@ ARCH="${ARCH:-amd64}"
 VERSION="${VERSION:-$(awk -F'"' '/^version = /{print $2; exit}' crates/wallpaper-hub/Cargo.toml)}"
 MAINTAINER="${MAINTAINER:-Sunrise-Valley <sunrise-valley@users.noreply.github.com>}"
 HOMEPAGE="https://github.com/Sunrise-Valley/wallpaper-hub"
+# 随包私有 FFmpeg 运行时（由 packaging/ffmpeg/build-bundle.sh 在 Ubuntu 24.04 Docker 中构建）
+FFMPEG_VERSION="${FFMPEG_VERSION:-8.0.1}"
+FFMPEG_BUNDLE_DIR="${FFMPEG_BUNDLE_DIR:-$ROOT/scratch/ffmpeg-bundle}"
 
 DIST="$ROOT/dist"
 STAGE="$DIST/deb-root"
@@ -45,12 +48,36 @@ for tool in cargo dpkg-deb dpkg-shlibdeps strip; do
   command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 1; }
 done
 
+# 私有 FFmpeg 运行时：头文件 + 动态库必须已构建好；用户不需要装系统 ffmpeg/libav。
+if [[ ! -f "$FFMPEG_BUNDLE_DIR/include/libavcodec/avcodec.h" ]]; then
+  echo "missing bundled FFmpeg headers at $FFMPEG_BUNDLE_DIR/include; run: packaging/ffmpeg/build-bundle.sh" >&2
+  exit 1
+fi
+for lib in libavcodec libavformat libavutil libswresample; do
+  if ! compgen -G "$FFMPEG_BUNDLE_DIR/lib/${lib}.so.*" >/dev/null; then
+    echo "missing bundled FFmpeg library: $FFMPEG_BUNDLE_DIR/lib/${lib}.so.*" >&2
+    exit 1
+  fi
+done
+for tool in ffmpeg ffprobe; do
+  if [[ ! -x "$FFMPEG_BUNDLE_DIR/bin/$tool" ]]; then
+    echo "missing bundled FFmpeg tool: $FFMPEG_BUNDLE_DIR/bin/$tool" >&2
+    exit 1
+  fi
+done
+export FFMPEG_DEV_ROOT="$FFMPEG_BUNDLE_DIR"
+# 包内私有库位于 /usr/lib/wallpaper-hub，二进制在 /usr/bin ⇒ RUNPATH $ORIGIN/../lib/wallpaper-hub
+RPATH_FLAG='-C link-arg=-Wl,-rpath,$ORIGIN/../lib/wallpaper-hub'
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$RPATH_FLAG"
+
 # ---------------------------------------------------------------- build ----
 if [[ $BUILD == 1 ]]; then
   # --offline keeps the build hermetic when the registry cache is warm; fall back
   # to the network on a fresh machine instead of failing the whole run.
   for crate in we-native wallpaper-hub; do
     log "cargo build --release ($crate)"
+    # 切到内置 FFmpeg 后必须重跑 build.rs（头文件/库路径都变了）
+    touch "crates/we-scene-render/build.rs"
     ( cd "crates/$crate" &&
       cargo build --release --locked --offline 2>/dev/null ||
       cargo build --release --locked )
@@ -80,7 +107,8 @@ mkdir -p \
   "$STAGE/usr/share/metainfo" \
   "$STAGE/usr/share/icons/hicolor/scalable/apps" \
   "$STAGE/usr/share/man/man1" \
-  "$STAGE/usr/share/doc/$PKG"
+  "$STAGE/usr/lib/wallpaper-hub" \
+  "$STAGE/usr/share/doc/$PKG/ffmpeg"
 
 # Binaries: copy then strip so the debug/symbol payload of the UI (≈50 MB
 # unstripped) does not end up in the package. Copied files also keep the build
@@ -89,6 +117,33 @@ install -m 0755 "$WE_NATIVE" "$STAGE/usr/bin/we-native"
 install -m 0755 "$HUB_BIN"   "$STAGE/usr/bin/wallpaper-hub"
 install -m 0755 scripts/we-ctl "$STAGE/usr/bin/we-ctl"
 strip --strip-unneeded "$STAGE/usr/bin/we-native" "$STAGE/usr/bin/wallpaper-hub"
+
+# 私有 FFmpeg 运行时：动态库 + ffmpeg/ffprobe 工具全部放在 /usr/lib/wallpaper-hub，
+# 库和工具都带 RUNPATH=$ORIGIN（不装进系统库目录、不依赖系统 libav/ffmpeg）。
+for f in "$FFMPEG_BUNDLE_DIR"/lib/lib*.so.*; do
+  [[ -e "$f" || -L "$f" ]] || continue
+  # 跳过开发用无版本 .so 符号链接（运行时只需要 .so.N / .so.N.x.y）
+  base="$(basename "$f")"
+  [[ "$base" == *.so ]] && continue
+  cp -a "$f" "$STAGE/usr/lib/wallpaper-hub/"
+done
+for tool in ffmpeg ffprobe; do
+  install -m 0755 "$FFMPEG_BUNDLE_DIR/bin/$tool" "$STAGE/usr/lib/wallpaper-hub/$tool"
+done
+find "$STAGE/usr/lib/wallpaper-hub" -type f -name 'lib*.so.*' -exec strip --strip-unneeded {} +
+strip --strip-unneeded "$STAGE/usr/lib/wallpaper-hub/ffmpeg" "$STAGE/usr/lib/wallpaper-hub/ffprobe"
+log "bundled private FFmpeg $(du -sh "$STAGE/usr/lib/wallpaper-hub" | cut -f1) ($FFMPEG_VERSION)"
+if [[ -d "$FFMPEG_BUNDLE_DIR/licenses" ]]; then
+  install -m 0644 "$FFMPEG_BUNDLE_DIR"/licenses/* "$STAGE/usr/share/doc/$PKG/ffmpeg/"
+fi
+cat > "$STAGE/usr/share/doc/$PKG/ffmpeg/README" <<FFREADME
+FFmpeg $FFMPEG_VERSION shared libraries bundled privately for Wallpaper Hub.
+Built from https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz in Ubuntu 24.04
+with GPL/nonfree/network disabled (LGPL-2.1-or-later) and VAAPI enabled; includes
+libav*/libsw* plus the ffmpeg and ffprobe executables (self-contained private runtime). Installed under /usr/lib/wallpaper-hub and loaded via RUNPATH;
+system ffmpeg/libav packages are not required.
+Source rebuild recipe: packaging/ffmpeg/Dockerfile and packaging/ffmpeg/build-bundle.sh.
+FFREADME
 
 # Man pages (installed uncompressed: man handles both; avoids a gzip build dependency).
 install -m 0644 packaging/man/wallpaper-hub.1 "$STAGE/usr/share/man/man1/wallpaper-hub.1"
@@ -147,7 +202,7 @@ install -m 0644 docs/SECURITY.md "$STAGE/usr/share/doc/$PKG/SECURITY.md"
 install -m 0644 CHANGELOG.md    "$STAGE/usr/share/doc/$PKG/CHANGELOG.md"
 install -m 0644 THIRD_PARTY_NOTICES.md "$STAGE/usr/share/doc/$PKG/THIRD_PARTY_NOTICES.md"
 install -m 0644 packaging/copyright "$STAGE/usr/share/doc/$PKG/copyright"
-chmod 0644 "$STAGE/usr/share/doc/$PKG/"*
+find "$STAGE/usr/share/doc/$PKG" -maxdepth 1 -type f -exec chmod 0644 {} +
 
 # ------------------------------------------------------------- Depends ----
 # dpkg-shlibdeps wants a debian/control to read the package name from, so give it
@@ -168,17 +223,27 @@ EOF
 # dpkg-shlibdeps wraps its output across lines (continuation lines start with a
 # space), so unfold it before it goes into a control field — otherwise the
 # version constraints get cut in half.
+PRIVATE_LIB_ARGS=()
+while IFS= read -r lib; do
+  PRIVATE_LIB_ARGS+=(-e"$lib")
+done < <(find "$STAGE/usr/lib/wallpaper-hub" -type f \( -name 'lib*.so.*' -o -name ffmpeg -o -name ffprobe \) | sort)
 SHLIBS_DEPS="$(
   cd "$SHLIB" &&
-  dpkg-shlibdeps -O \
+  dpkg-shlibdeps -O --ignore-missing-info \
+    -l"$STAGE/usr/lib/wallpaper-hub" \
     -e"$STAGE/usr/bin/we-native" \
-    -e"$STAGE/usr/bin/wallpaper-hub" 2>/dev/null |
+    -e"$STAGE/usr/bin/wallpaper-hub" \
+    "${PRIVATE_LIB_ARGS[@]}" 2>/dev/null |
   awk '
     /shlibs:Depends=/ { sub(/^.*shlibs:Depends=/, ""); line = $0; got = 1; next }
     got && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); line = line $0; next }
     { next }
     END { if (got) print line }
-  '
+  ' |
+  # 私有库本身不能变回系统 libav 依赖（dpkg-shlibdeps 若碰巧在构建机找到同名包也剔除）
+  tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' |
+  grep -vE '^lib(avcodec|avformat|avutil|swresample)[0-9]' |
+  paste -sd, - | sed 's/,/, /g'
 )"
 [[ -n "$SHLIBS_DEPS" ]] || { echo "dpkg-shlibdeps produced no Depends" >&2; exit 1; }
 log "shlibs:Depends = $SHLIBS_DEPS"
@@ -194,7 +259,7 @@ EXTRA_DEPS="libegl1, libvulkan1, python3"
 # Steam is not a package dependency: self-contained scenes and local libraries
 # work without it. If the user owns Wallpaper Engine on Steam, the renderer
 # auto-detects its assets directory for scenes that reference engine shaders/models.
-RECOMMENDS="ffmpeg, mesa-vulkan-drivers"
+RECOMMENDS="mesa-vulkan-drivers"
 
 INSTALLED_SIZE="$(du -sk --exclude=DEBIAN "$STAGE" | cut -f1)"
 
@@ -225,11 +290,12 @@ Description: native Wallpaper Engine scene wallpaper engine for Wayland
  for browsing, applying and tuning wallpapers. Both run as systemd user units
  (wallpaper-native-kernel.service, wallpaper-hub.service).
  .
- Video wallpapers decode through ffmpeg, hence the Recommends. Wallpapers are
- read from plain directories on disk (library roots, default ~/Pictures/Wallpapers);
- self-contained scenes play without Steam, while scenes using Wallpaper Engine
- built-in assets need a local Steam installation of Wallpaper Engine or
- WE_ASSETS_DIR.
+ Video wallpapers decode through a private FFmpeg runtime bundled under
+ /usr/lib/wallpaper-hub (LGPL; no system ffmpeg/libav package is required);
+ Recommends only covers Vulkan drivers for the UI. Wallpapers are read from plain
+ directories on disk (library roots, default ~/Pictures/Wallpapers); self-contained
+ scenes play without Steam, while scenes using Wallpaper Engine built-in assets need
+ a local Steam installation of Wallpaper Engine or WE_ASSETS_DIR.
 EOF
 
 # ----------------------------------------------------------- timestamps ----

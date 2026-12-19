@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+### Changed — 内置私有 FFmpeg 运行时与单一通用 deb
+
+* 安装包不再依赖系统 `ffmpeg`/`libav*`：`packaging/ffmpeg/Dockerfile` 在 Ubuntu 24.04（glibc 2.39）中从固定版本 FFmpeg 8.0.1 源码构建 LGPL 私有运行时（关闭 GPL/nonfree/network，启用 VAAPI），输出 `include/`、`lib/`、`bin/ffmpeg`、`bin/ffprobe` 与许可文本；所有私有库/工具带 `RUNPATH=$ORIGIN`。
+* `we-native` 通过 RUNPATH `$ORIGIN/../lib/wallpaper-hub` 加载私有 FFmpeg；新增自动探测随包 `ffmpeg`/`ffprobe` 工具，shm 视频兜底与场景音频也无需用户安装 ffmpeg；`WE_FFMPEG`/`WE_FFPROBE` 覆盖仍保留。
+* `packaging/build-deb.sh` 改为接收 `FFMPEG_BUNDLE_DIR`，打包 `/usr/lib/wallpaper-hub/` 私有库和工具（约 24 MB 安装包），`Depends` 不再出现任何 `libav*` 系统包，仅保留 `libva2`/`libva-drm2`/`libdrm2` 等稳定系统依赖，Recommends 去掉 `ffmpeg`；`copyright` / `THIRD_PARTY_NOTICES.md` 增加 LGPL 说明和源码构建方式。
+* 改为在 Ubuntu 24.04 基线构建单个通用 `wallpaper-hub_<version>_amd64.deb`，替代原先按 Debian 13 / Kubuntu 24.04 / forky 分打的三个包；已在 Ubuntu 24.04 与 Debian 13 rootfs 中完成解包运行与 `--video-probe` 冒烟验证（软件/VAAPI 解码、私有库与工具均自洽）。
+
 ### Added — 跨屏拼接（Span）
 
 * 新增 `span` 控制命令与 Hub 设置页「显示器」卡片入口（拼接所有屏幕 / 关闭拼接），`we-ctl span [all|off|--outputs A,B]` 同步支持；按各输出逻辑位置与尺寸计算虚拟画布，每块屏幕只显示对应切片。

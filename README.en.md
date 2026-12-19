@@ -126,7 +126,7 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
   JavaScript with resource limits.
 - **Playback**: per-wallpaper fps (24–60), time scale (0.25–3.0), volume/mute; no black
   frame when switching wallpapers.
-- **Video/image**: ffmpeg decoding with optional in-process VAAPI zero-copy; images keep
+- **Video/image**: private bundled FFmpeg (LGPL, no system ffmpeg required) with optional in-process VAAPI zero-copy; images keep
   their aspect ratio.
 - **Video textures**: MP4 payloads embedded in `.tex` files decode frame by frame on the
   scene clock and upload as dynamic textures (`WE_VIDEO_TEX=0` disables).

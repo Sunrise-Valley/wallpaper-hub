@@ -155,7 +155,9 @@ fn pipe_loop(
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
     let vol = volume.clamp(0.0, 1.0);
-    let mut ff = Command::new("ffmpeg")
+    let mut ff_cmd = Command::new(crate::video::ffmpeg_bin());
+    crate::video::with_ffmpeg_env(&mut ff_cmd);
+    let mut ff = ff_cmd
         .args(["-v", "error", "-i"])
         .arg(file)
         // 48kHz/立体声 f32le = 渲染器分析器的输入口径（`we_scene_render::audio::SAMPLE_RATE`）

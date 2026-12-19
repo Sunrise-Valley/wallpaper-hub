@@ -118,9 +118,28 @@ mod video {
     use std::io::Read;
     use std::process::{Child, ChildStdout, Command, Stdio};
 
-    /// ffmpeg 可执行文件：`WE_FFMPEG` 覆盖，否则走 `PATH` 里的 `ffmpeg`。
+    /// 随包私有工具：优先找 `<prefix>/lib/wallpaper-hub/<name>`（/usr/lib/wallpaper-hub），
+    /// 其次与可执行文件同目录；开发/源码树没有就回落到 PATH。
+    pub fn bundled_tool(name: &str) -> Option<std::path::PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        let mut cands = Vec::new();
+        if let Some(prefix) = dir.parent() {
+            cands.push(prefix.join("lib/wallpaper-hub").join(name));
+        }
+        cands.push(dir.join(name));
+        cands.into_iter().find(|p| p.is_file())
+    }
+
+    /// ffmpeg 可执行文件：`WE_FFMPEG` 覆盖 → 随包私有 `/usr/lib/wallpaper-hub/ffmpeg` → PATH 里的 `ffmpeg`。
     pub fn ffmpeg_bin() -> String {
-        std::env::var("WE_FFMPEG").unwrap_or_else(|_| "ffmpeg".into())
+        if let Ok(v) = std::env::var("WE_FFMPEG") {
+            return v;
+        }
+        if let Some(p) = bundled_tool("ffmpeg") {
+            return p.to_string_lossy().into_owned();
+        }
+        "ffmpeg".into()
     }
 
     /// 额外库搜索路径（从自提 prefix 里跑 ffmpeg 时才需要）：只在 `WE_FFMPEG_LIB` 设了时注入。
@@ -140,9 +159,15 @@ mod video {
         frames: u64,
     }
 
-    /// ffprobe 可执行文件：`WE_FFPROBE` 覆盖，否则走 `PATH`。
+    /// ffprobe 可执行文件：`WE_FFPROBE` 覆盖 → 随包私有 ffprobe → PATH。
     pub fn ffprobe_bin() -> String {
-        std::env::var("WE_FFPROBE").unwrap_or_else(|_| "ffprobe".into())
+        if let Ok(v) = std::env::var("WE_FFPROBE") {
+            return v;
+        }
+        if let Some(p) = bundled_tool("ffprobe") {
+            return p.to_string_lossy().into_owned();
+        }
+        "ffprobe".into()
     }
 
     /// VAAPI 渲染节点：`WE_VAAPI_DEVICE` 覆盖。

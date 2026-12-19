@@ -43,7 +43,13 @@ fn main() {
             std::env::var("HOME").unwrap_or_else(|_| ".".into())
         )
     });
-    let inc = PathBuf::from(&dev).join("usr/include/x86_64-linux-gnu");
+    let dev_root = PathBuf::from(&dev);
+    // 两种布局都认：系统 dev 解包（usr/include/x86_64-linux-gnu）或随包 FFmpeg 前缀（include/）。
+    let inc = if dev_root.join("include/libavcodec/avcodec.h").exists() {
+        dev_root.join("include")
+    } else {
+        dev_root.join("usr/include/x86_64-linux-gnu")
+    };
 
     let src = manifest.join("c/av_decode.c");
     let hdr = manifest.join("c/av_decode.h");
@@ -120,7 +126,11 @@ fn main() {
     // 系统里通常只有 `libavcodec.so.61` 这种 soname、没有链接器要的 `.so`
     // （除非装了 -dev 包）⇒ 用 verbatim 直连版本化文件名。若用户把运行时库
     // 解包在 FFMPEG_DEV_ROOT 里，也把那个 lib 目录加进搜索路径。
-    let libdir = PathBuf::from(&dev).join("usr/lib/x86_64-linux-gnu");
+    let libdir = if dev_root.join("lib").is_dir() {
+        dev_root.join("lib")
+    } else {
+        dev_root.join("usr/lib/x86_64-linux-gnu")
+    };
     if libdir.join(format!("libavcodec.so.{codec}")).exists() {
         println!("cargo:rustc-link-search=native={}", libdir.display());
     }
