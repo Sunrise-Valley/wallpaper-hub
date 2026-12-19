@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod app;
+mod automation;
 mod color_wheel;
 mod config;
 mod i18n;

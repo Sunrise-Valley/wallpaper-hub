@@ -6,6 +6,7 @@
 // 直接扫工坊目录拿列表，通过内核的 Unix socket 控制面下发应用/暂停/设置指令。
 // 历史上的 waywallen（独立 flatpak 守护进程 + WebSocket protobuf）已整体移除。
 
+use crate::automation;
 use crate::color_wheel;
 use crate::config::{self, Config};
 use crate::fl;
@@ -308,6 +309,13 @@ pub struct AppModel {
     promo_fetching: Option<String>,
     /// 内核服务的启动阶段（见 [`KernelBoot`]）
     kernel_boot: KernelBoot,
+    /// 自动化：播放列表 / 配置档 / 情景模式
+    automation: automation::AutomationState,
+    automation_path: PathBuf,
+    /// 自动化页当前标签（0 播放列表 / 1 配置档 / 2 情景模式）
+    automation_tab: usize,
+    playlist_sel: Option<String>,
+    profile_sel: Option<String>,
 }
 
 /// 一张已经能上屏的宣传图：句柄 + 原始像素尺寸。
@@ -588,6 +596,38 @@ pub enum Message {
     /// 脚本化拖动：推进下一拍（10 ms）
     DragTick,
 
+    // ── 自动化：播放列表 / 配置档 / 情景模式 ─────────────────────────────
+    AutomationTab(usize),
+    AutomationTick,
+    PlaylistSelect(String),
+    PlaylistNew,
+    PlaylistDelete(String),
+    PlaylistNameChanged(String),
+    PlaylistAddSelected(String),
+    PlaylistRemoveItem(String, usize),
+    PlaylistMoveItem(String, usize, i32),
+    PlaylistModeCycle(String),
+    PlaylistIntervalStep(String, i64),
+    PlaylistActivateAll(String),
+    PlaylistActivateScreen(String, String),
+    PlaylistDeactivate,
+    ProfileSelect(String),
+    ProfileSaveCurrent,
+    ProfileDelete(String),
+    ProfileApply(String),
+    ProfileNameChanged(String),
+    SceneNew,
+    SceneDelete(String),
+    SceneToggle(String),
+    SceneActionCycle(String),
+    SceneStartStep(String, i32),
+    SceneEndStep(String, i32),
+    SceneDayToggle(String, u8),
+    ScenePowerCycle(String),
+    SceneOutputsCycle(String),
+    SceneMove(String, i32),
+    SmartEnabledToggle(bool),
+
     // 设置页：切换标签
 
     // ── 生命周期：内核 ⇄ app 绑定 ──────────────────────────────────────────
@@ -817,6 +857,11 @@ impl cosmic::Application for AppModel {
             .icon(icon::from_name("cloud-download-symbolic"));
 
         nav.insert()
+            .text("自动化")
+            .data::<Page>(Page::Automation)
+            .icon(icon::from_name("media-playlist-repeat-symbolic"));
+
+        nav.insert()
             .text("设置")
             .data::<Page>(Page::Settings)
             .icon(icon::from_name("preferences-system-symbolic"));
@@ -834,8 +879,9 @@ impl cosmic::Application for AppModel {
             // `discover` 是旧名字，发现页已删除 ⇒ 落到创意工坊。
             "workshop" | "discover" => 1,
             "downloads" | "download" => 2,
+            "automation" | "playlists" | "profiles" | "scenes" => 3,
             // 兼容旧名字：行为/显示器/状态/参数都落到设置页
-            "settings" | "behavior" | "displays" | "status" | "props" => 3,
+            "settings" | "behavior" | "displays" | "status" | "props" => 4,
             _ => 0,
         };
         nav.activate_position(position);
@@ -1028,6 +1074,10 @@ impl cosmic::Application for AppModel {
                 std::env::var("WPHUB_NO_AUTO_APPLY").ok().as_deref(),
                 Some("1" | "on" | "true" | "yes")
             );
+        let automation_path = automation::state_path();
+        let automation = automation::AutomationState::load(&automation_path);
+        let playlist_sel = automation.playlists.first().map(|p| p.id.clone());
+        let profile_sel = automation.profiles.first().map(|p| p.id.clone());
         let auto_apply_enabled = config.auto_apply_last && !no_auto_apply;
         eprintln!(
             "[auto-apply] 连上内核时自动推进「上次应用」= {}（配置={} · 本次会话{}）\
@@ -1176,6 +1226,17 @@ impl cosmic::Application for AppModel {
             promo_out: None,
             promo_fetching: None,
             kernel_boot: KernelBoot::Starting,
+            automation,
+            automation_path,
+            automation_tab: args
+                .iter()
+                .position(|a| *a == "--automation-tab")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0)
+                .min(2),
+            playlist_sel,
+            profile_sel,
         };
 
         // 截图/验收用：`--demo-downloads` 注入几条假的下载状态，检查「下载」页排版。
@@ -1520,7 +1581,7 @@ impl cosmic::Application for AppModel {
             .unwrap_or(Page::Wallpapers);
 
         // 迷你模式：左侧浏览区折叠，属性栏**保持在右侧原位**（不缩窗，避免向左跳）。
-        if self.mini && !matches!(page, Page::Settings | Page::Downloads) {
+        if self.mini && !matches!(page, Page::Settings | Page::Downloads | Page::Automation) {
             let top = widget::row::with_capacity(3)
                 .push(
                     widget::container(cosmic::iced::widget::space::horizontal())
@@ -1570,12 +1631,13 @@ impl cosmic::Application for AppModel {
         // 桌面版结构：左侧主区（来源标签 + 搜索 + 筛选/网格）+ 右侧 320px 详情栏，
         // 底部一条横跨全宽的操作条（左状态、右确认/取消）。设置页没有详情栏。
         let detail_visible =
-            self.show_panel && !matches!(page, Page::Settings | Page::Downloads);
+            self.show_panel && !matches!(page, Page::Settings | Page::Downloads | Page::Automation);
         let left_w = crate::ui::left_width(self.content_w(), detail_visible);
         let left: Element<_> = match page {
             Page::Wallpapers => self.view_wallpapers(left_w),
             Page::Workshop => self.view_workshop(left_w),
             Page::Downloads => self.view_downloads(),
+            Page::Automation => self.view_automation(),
             Page::Settings => self.view_settings(),
         };
 
@@ -1609,12 +1671,12 @@ impl cosmic::Application for AppModel {
             .push(crate::ui::footer(
                 self.view_status_bar(),
                 crate::ui::footer_buttons(
-                    if page == Page::Settings {
-                        Some(Message::GoPage(Page::Wallpapers))
+                    if matches!(page, Page::Settings | Page::Automation) {
+                        None
                     } else {
                         self.selected.clone().map(Message::Apply)
                     },
-                    Some(if page == Page::Settings {
+                    Some(if matches!(page, Page::Settings | Page::Automation) {
                         Message::GoPage(Page::Wallpapers)
                     } else {
                         Message::Deselect
@@ -1662,6 +1724,8 @@ impl cosmic::Application for AppModel {
             single::subscription(),
             // SIGTERM / SIGINT：与托盘「退出」同一条 quit
             kernel::signal_subscription(),
+            // 自动化调度：播放列表轮播 + 情景模式（即使主窗口关闭，托盘常驻时也继续跑）
+            cosmic::iced::time::every(Duration::from_secs(1)).map(|_| Message::AutomationTick),
         ];
         // 脚本化拖动（验收）：10 ms 一拍 ⇒ 100 Hz 喂值，和真拖动同一个频率量级。
         // 等连上内核再开始（否则前几拍会落在"后台没起来"上，白丢值）。
@@ -2295,6 +2359,9 @@ impl cosmic::Application for AppModel {
             Message::Refresh => self.refresh_all(),
 
             Message::Apply(id) => {
+                // 手动应用接管所有屏幕：清除播放列表自动轮播路线。
+                self.automation.clear_playlist_automation();
+                self.persist_automation();
                 if self.backend_native {
                     eprintln!("[apply] 收到点击 确认/应用 id={id}（backend_native=true）");
                     self.apply_native(&id);
@@ -2310,6 +2377,8 @@ impl cosmic::Application for AppModel {
             }
 
             Message::ApplyTo(id, screen) => {
+                self.automation.manual_wallpaper_for_screen(&screen, &id);
+                self.persist_automation();
                 if self.backend_native {
                     eprintln!("[apply] 仅应用到屏幕 {screen} id={id}");
                     self.apply_native_to(&id, &screen);
@@ -2319,6 +2388,11 @@ impl cosmic::Application for AppModel {
             }
 
             Message::ScreenUnassign(screen) => {
+                self.automation.screen_sources.remove(&screen);
+                self.automation.cursors.remove(&screen);
+                self.automation.active_profile = None;
+                self.automation.profile_applied_screens.retain(|s| s != &screen);
+                self.persist_automation();
                 let ok = native::request_async(native::cmd_unassign(&[screen.clone()]));
                 self.native_note = Some(if ok {
                     format!("屏幕 {screen} 已恢复跟随默认")
@@ -2336,6 +2410,8 @@ impl cosmic::Application for AppModel {
                 });
                 match picked {
                     Some((kind, path)) => {
+                        self.automation.clear_playlist_automation();
+                        self.persist_automation();
                         if let Some(id) = self.wallpaper_id_for_path(&path) {
                             self.apply_native(&id);
                             self.native_note = Some(format!("已把 {screen} 的壁纸复制到所有屏幕"));
@@ -2971,7 +3047,8 @@ impl cosmic::Application for AppModel {
                     Page::Wallpapers => 0,
                     Page::Workshop => 1,
                     Page::Downloads => 2,
-                    Page::Settings => 3,
+                    Page::Automation => 3,
+                    Page::Settings => 4,
                 });
                 if page == Page::Wallpapers {
                     self.refresh_wallpapers();
@@ -3318,8 +3395,261 @@ impl cosmic::Application for AppModel {
                 }
             }
 
+            // ── 自动化：播放列表 / 配置档 / 情景模式 ──────────────────────────
+            Message::AutomationTab(i) => {
+                self.automation_tab = i.min(2);
+            }
+            Message::AutomationTick => {
+                self.automation_tick();
+            }
+            Message::PlaylistSelect(id) => {
+                self.playlist_sel = Some(id);
+            }
+            Message::PlaylistNew => {
+                let name = format!("播放列表 {}", self.automation.playlists.len() + 1);
+                let pl = automation::Playlist::new(name);
+                let id = pl.id.clone();
+                self.automation.playlists.push(pl);
+                self.playlist_sel = Some(id);
+                self.persist_automation();
+            }
+            Message::PlaylistDelete(id) => {
+                self.automation.delete_playlist(&id);
+                if self.playlist_sel.as_deref() == Some(id.as_str()) {
+                    self.playlist_sel = self.automation.playlists.first().map(|p| p.id.clone());
+                }
+                self.persist_automation();
+            }
+            Message::PlaylistNameChanged(name) => {
+                if let Some(id) = self.playlist_sel.clone() {
+                    if let Some(pl) = self.automation.playlist_mut(&id) {
+                        pl.name = name;
+                        self.persist_automation();
+                    }
+                }
+            }
+            Message::PlaylistAddSelected(id) => {
+                let Some(wid) = self.selected.clone() else {
+                    self.error = Some("先在「壁纸」页选中一条壁纸，再加入播放列表".into());
+                    return Task::none();
+                };
+                if !self.wallpapers.iter().any(|w| w.id == wid) {
+                    self.error = Some("选中的壁纸不在当前库中，无法加入播放列表".into());
+                    return Task::none();
+                }
+                if let Some(pl) = self.automation.playlist_mut(&id) {
+                    if pl.items.contains(&wid) {
+                        self.native_note = Some("这条壁纸已经在播放列表里".into());
+                    } else {
+                        pl.items.push(wid.clone());
+                        self.native_note = Some(format!("已加入播放列表：{wid}"));
+                        self.persist_automation();
+                    }
+                }
+            }
+            Message::PlaylistRemoveItem(id, idx) => {
+                if let Some(pl) = self.automation.playlist_mut(&id) {
+                    if idx < pl.items.len() {
+                        pl.items.remove(idx);
+                    }
+                }
+                self.automation.cursors.retain(|_, c| c.playlist_id != id);
+                self.automation.normalize();
+                self.persist_automation();
+            }
+            Message::PlaylistMoveItem(id, idx, delta) => {
+                if let Some(pl) = self.automation.playlist_mut(&id) {
+                    let n = pl.items.len();
+                    let j = idx as i64 + delta as i64;
+                    if idx < n && j >= 0 && (j as usize) < n {
+                        pl.items.swap(idx, j as usize);
+                    }
+                }
+                self.automation.cursors.retain(|_, c| c.playlist_id != id);
+                self.persist_automation();
+            }
+            Message::PlaylistModeCycle(id) => {
+                if let Some(pl) = self.automation.playlist_mut(&id) {
+                    pl.mode = pl.mode.next();
+                    self.persist_automation();
+                }
+            }
+            Message::PlaylistIntervalStep(id, delta) => {
+                if let Some(pl) = self.automation.playlist_mut(&id) {
+                    let v = pl.interval_secs as i64 + delta;
+                    pl.interval_secs = v.clamp(automation::MIN_INTERVAL_SECS as i64, 86_400) as u64;
+                    self.persist_automation();
+                }
+            }
+            Message::PlaylistActivateAll(id) => {
+                if self.automation.playlist(&id).is_none() {
+                    self.error = Some("播放列表不存在".into());
+                    return Task::none();
+                }
+                self.automation.activate_playlist_all(&id);
+                let screens = self.connected_screen_names();
+                for screen in &screens {
+                    if let Some(src) = self.automation.resolve_source(screen).cloned() {
+                        self.apply_source_now(screen, &src);
+                    }
+                }
+                self.native_note = Some(format!("播放列表已应用到所有屏幕（{} 块）", screens.len()));
+                self.persist_automation();
+            }
+            Message::PlaylistActivateScreen(id, screen) => {
+                if self.automation.playlist(&id).is_none() {
+                    self.error = Some("播放列表不存在".into());
+                    return Task::none();
+                }
+                self.automation.activate_playlist_screen(&id, &screen);
+                if let Some(src) = self.automation.resolve_source(&screen).cloned() {
+                    self.apply_source_now(&screen, &src);
+                }
+                self.native_note = Some(format!("播放列表已绑定到屏幕 {screen}"));
+                self.persist_automation();
+            }
+            Message::PlaylistDeactivate => {
+                self.automation.clear_playlist_automation();
+                self.native_note = Some("已停止播放列表自动轮播（当前壁纸保持）".into());
+                self.persist_automation();
+            }
+            Message::ProfileSelect(id) => {
+                self.profile_sel = Some(id);
+            }
+            Message::ProfileSaveCurrent => {
+                let prof = self.profile_from_current();
+                let id = prof.id.clone();
+                self.automation.profiles.push(prof);
+                self.profile_sel = Some(id);
+                self.persist_automation();
+                self.native_note = Some("已把当前布局保存为配置档".into());
+            }
+            Message::ProfileDelete(id) => {
+                self.automation.delete_profile(&id);
+                if self.profile_sel.as_deref() == Some(id.as_str()) {
+                    self.profile_sel = self.automation.profiles.first().map(|p| p.id.clone());
+                }
+                self.persist_automation();
+            }
+            Message::ProfileApply(id) => {
+                self.apply_profile_by_id(&id);
+                self.persist_automation();
+            }
+            Message::ProfileNameChanged(name) => {
+                if let Some(id) = self.profile_sel.clone() {
+                    if let Some(p) = self.automation.profile_mut(&id) {
+                        p.name = name;
+                        self.persist_automation();
+                    }
+                }
+            }
+            Message::SceneNew => {
+                let action = if let Some(p) = self.automation.profiles.first() {
+                    Some(automation::SmartAction::Profile { id: p.id.clone() })
+                } else if let Some(p) = self.automation.playlists.first() {
+                    Some(automation::SmartAction::Playlist { id: p.id.clone() })
+                } else {
+                    None
+                };
+                match action {
+                    Some(action) => {
+                        let name = format!("情景 {}", self.automation.scenes.len() + 1);
+                        self.automation.scenes.push(automation::SmartScene::new(name, action));
+                        self.persist_automation();
+                    }
+                    None => {
+                        self.error = Some("请先创建一个播放列表或配置档，再添加情景规则".into());
+                    }
+                }
+            }
+            Message::SceneDelete(id) => {
+                self.automation.scenes.retain(|s| s.id != id);
+                if self.automation.active_scene_match.as_deref() == Some(id.as_str()) {
+                    self.automation.active_scene_match = None;
+                }
+                self.automation.normalize();
+                self.persist_automation();
+            }
+            Message::SceneToggle(id) => {
+                if let Some(sc) = self.automation.scenes.iter_mut().find(|s| s.id == id) {
+                    sc.enabled = !sc.enabled;
+                    self.persist_automation();
+                }
+            }
+            Message::SceneActionCycle(id) => {
+                let mut options: Vec<automation::SmartAction> = Vec::new();
+                for p in &self.automation.profiles {
+                    options.push(automation::SmartAction::Profile { id: p.id.clone() });
+                }
+                for p in &self.automation.playlists {
+                    options.push(automation::SmartAction::Playlist { id: p.id.clone() });
+                }
+                if options.is_empty() {
+                    self.error = Some("没有可选的配置档或播放列表".into());
+                } else if let Some(sc) = self.automation.scenes.iter_mut().find(|s| s.id == id) {
+                    let cur = options.iter().position(|a| *a == sc.action).unwrap_or(0);
+                    sc.action = options[(cur + 1) % options.len()].clone();
+                    self.persist_automation();
+                }
+            }
+            Message::SceneStartStep(id, delta) => {
+                if let Some(sc) = self.automation.scenes.iter_mut().find(|s| s.id == id) {
+                    sc.conditions.start_minute =
+                        (sc.conditions.start_minute as i32 + delta).clamp(0, 1439) as u16;
+                    self.persist_automation();
+                }
+            }
+            Message::SceneEndStep(id, delta) => {
+                if let Some(sc) = self.automation.scenes.iter_mut().find(|s| s.id == id) {
+                    sc.conditions.end_minute =
+                        (sc.conditions.end_minute as i32 + delta).clamp(0, 1440) as u16;
+                    self.persist_automation();
+                }
+            }
+            Message::SceneDayToggle(id, day) => {
+                if let Some(sc) = self.automation.scenes.iter_mut().find(|s| s.id == id) {
+                    sc.conditions.days_mask ^= 1u8 << day.min(6);
+                    self.persist_automation();
+                }
+            }
+            Message::ScenePowerCycle(id) => {
+                if let Some(sc) = self.automation.scenes.iter_mut().find(|s| s.id == id) {
+                    sc.conditions.power = sc.conditions.power.next();
+                    self.persist_automation();
+                }
+            }
+            Message::SceneOutputsCycle(id) => {
+                let screens = self.connected_screen_names();
+                if let Some(sc) = self.automation.scenes.iter_mut().find(|s| s.id == id) {
+                    sc.conditions.outputs = if sc.conditions.outputs.is_some() {
+                        None
+                    } else {
+                        Some(screens)
+                    };
+                    self.persist_automation();
+                }
+            }
+            Message::SceneMove(id, delta) => {
+                if let Some(i) = self.automation.scenes.iter().position(|s| s.id == id) {
+                    let j = i as i64 + delta as i64;
+                    if j >= 0 && (j as usize) < self.automation.scenes.len() {
+                        self.automation.scenes.swap(i, j as usize);
+                        self.persist_automation();
+                    }
+                }
+            }
+            Message::SmartEnabledToggle(on) => {
+                self.automation.smart_enabled = on;
+                if !on {
+                    self.automation.active_scene_match = None;
+                }
+                self.persist_automation();
+            }
+
+
             // ── 内核服务 ────────────────────────────────────────────────────
         }
+
         // 「分享 JSON」：上面只把文本塞进 `clip_out`（match 的每个分支都是语句，
         // 没地方返回 Task），这里统一换成一条剪贴板写入 Task。
         let mut tail = match self.clip_out.take() {
@@ -4397,6 +4727,295 @@ impl AppModel {
             None => {
                 self.error = Some("这条壁纸内核播不了（目录里没有 scene.pkg / 视频 / 图片）".into());
             }
+        }
+    }
+
+    // ── 自动化：播放列表 / 配置档 / 情景模式 ──────────────────────────────────
+    fn connected_screen_names(&self) -> Vec<String> {
+        self.native
+            .as_ref()
+            .map(|n| {
+                n.screens
+                    .iter()
+                    .filter(|s| s.ok)
+                    .map(|s| s.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn persist_automation(&mut self) {
+        self.automation.save(&self.automation_path);
+    }
+
+    fn wallpaper_title(&self, id: &str) -> String {
+        self.wallpapers
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| w.name.clone())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    fn source_label(&self, src: &automation::Source) -> String {
+        match src {
+            automation::Source::Wallpaper { id } => {
+                format!("壁纸「{}」", self.wallpaper_title(id))
+            }
+            automation::Source::Playlist { id } => {
+                let name = self
+                    .automation
+                    .playlist(id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| id.clone());
+                format!("播放列表「{name}」")
+            }
+        }
+    }
+
+    fn profile_from_current(&self) -> automation::Profile {
+        let mut p = automation::Profile::new(format!(
+            "配置档 {}",
+            self.automation.profiles.len() + 1
+        ));
+        p.default_source = self.automation.default_source.clone();
+        p.screens = self.automation.screen_sources.clone();
+        if let Some(n) = &self.native {
+            for s in &n.screens {
+                if !s.ok || s.kind == "none" || s.path.is_empty() {
+                    continue;
+                }
+                if p.screens.contains_key(&s.name) {
+                    continue;
+                }
+                let Some(id) = self.wallpaper_id_for_path(&s.path) else {
+                    continue;
+                };
+                let src = automation::Source::Wallpaper { id };
+                if s.assignment == "default" && p.default_source.is_none() {
+                    p.default_source = Some(src);
+                } else {
+                    p.screens.insert(s.name.clone(), src);
+                }
+            }
+        }
+        if p.default_source.is_none() && p.screens.is_empty() {
+            if let Some(id) = &self.selected {
+                p.default_source = Some(automation::Source::Wallpaper { id: id.clone() });
+            }
+        }
+        p
+    }
+
+    fn apply_playlist_item(
+        &mut self,
+        screen: &str,
+        playlist: &automation::Playlist,
+        idx: usize,
+    ) -> bool {
+        let Some(id) = playlist.items.get(idx).cloned() else {
+            return false;
+        };
+        if !self.wallpapers.iter().any(|w| w.id == id) {
+            eprintln!("[自动化] 播放列表「{}」第 {idx} 项 {id} 不在当前库中，跳过", playlist.name);
+            return false;
+        }
+        eprintln!(
+            "[自动化] 播放列表「{}」→ 屏幕 {screen}：{} ({id})",
+            playlist.name,
+            self.wallpaper_title(&id)
+        );
+        self.apply_native_outputs(&id, Some(&[screen.to_string()]));
+        true
+    }
+
+    fn apply_source_now(&mut self, screen: &str, src: &automation::Source) {
+        match src {
+            automation::Source::Wallpaper { id } => {
+                if self.wallpapers.iter().any(|w| w.id == *id) {
+                    self.apply_native_outputs(id, Some(&[screen.to_string()]));
+                } else {
+                    eprintln!("[自动化] 屏幕 {screen} 的壁纸 {id} 不在当前库中");
+                }
+            }
+            automation::Source::Playlist { id } => {
+                let Some(pl) = self.automation.playlist(id).cloned() else {
+                    return;
+                };
+                if pl.items.is_empty() {
+                    return;
+                }
+                let now = automation::now_ms();
+                let rng = automation_seed(now, screen);
+                let Some(idx) = pl.next_index(None, rng) else {
+                    return;
+                };
+                self.automation.cursors.insert(
+                    screen.to_string(),
+                    automation::PlaylistCursor {
+                        playlist_id: id.clone(),
+                        index: idx,
+                        next_at_ms: now.saturating_add(pl.interval_secs.saturating_mul(1000)),
+                    },
+                );
+                self.apply_playlist_item(screen, &pl, idx);
+            }
+        }
+    }
+
+    fn apply_profile_by_id(&mut self, id: &str) {
+        let Some(profile) = self.automation.profile(id).cloned() else {
+            self.error = Some("配置档不存在".into());
+            return;
+        };
+        self.automation.active_profile = Some(id.to_string());
+        self.automation.default_source = profile.default_source.clone();
+        self.automation.screen_sources = profile.screens.clone();
+        self.automation.cursors.clear();
+        self.automation.profile_applied_screens.clear();
+        let screens = self.connected_screen_names();
+        for screen in &screens {
+            if let Some(src) = profile.resolve(screen).cloned() {
+                self.apply_source_now(screen, &src);
+                self.automation.profile_applied_screens.push(screen.clone());
+            }
+        }
+        self.native_note = Some(format!("已应用配置档「{}」（{} 块屏幕）", profile.name, screens.len()));
+    }
+
+    fn automation_tick(&mut self) {
+        if self.native.is_none() {
+            return;
+        }
+        let screens = self.connected_screen_names();
+        let mut dirty = false;
+
+        // 1) 情景模式：只在命中的规则发生变化时应用一次，避免每次 tick 覆盖手动修改。
+        if self.automation.smart_enabled && !self.automation.scenes.is_empty() {
+            let (minute, weekday) = automation::local_now();
+            let ctx = automation::SceneContext {
+                minute_of_day: minute,
+                weekday_mon0: weekday,
+                power: automation::read_power_state(),
+                outputs: screens.clone(),
+            };
+            let matched = automation::matching_scene(&self.automation.scenes, &ctx)
+                .map(|s| (s.id.clone(), s.action.clone()));
+            match matched {
+                Some((id, action)) => {
+                    if self.automation.active_scene_match.as_deref() != Some(id.as_str()) {
+                        eprintln!("[自动化] 情景规则命中：{id}");
+                        self.automation.active_scene_match = Some(id);
+                        match action {
+                            automation::SmartAction::Profile { id } => {
+                                self.apply_profile_by_id(&id);
+                            }
+                            automation::SmartAction::Playlist { id } => {
+                                self.automation.activate_playlist_all(&id);
+                                for screen in &screens {
+                                    if let Some(src) =
+                                        self.automation.resolve_source(screen).cloned()
+                                    {
+                                        self.apply_source_now(screen, &src);
+                                    }
+                                }
+                            }
+                        }
+                        dirty = true;
+                    }
+                }
+                None => {
+                    if self.automation.active_scene_match.take().is_some() {
+                        dirty = true;
+                    }
+                }
+            }
+        }
+
+        // 2) 配置档：热插拔新接入的屏幕补应用其源（播放列表源会初始化游标）。
+        if let Some(pid) = self.automation.active_profile.clone() {
+            if let Some(profile) = self.automation.profile(&pid).cloned() {
+                for screen in &screens {
+                    if self.automation.profile_applied_screens.contains(screen) {
+                        continue;
+                    }
+                    if let Some(src) = profile.resolve(screen).cloned() {
+                        self.apply_source_now(screen, &src);
+                        self.automation.profile_applied_screens.push(screen.clone());
+                        dirty = true;
+                    }
+                }
+            }
+        }
+
+        // 3) 播放列表轮播：按屏结算当前项 / 下一项。
+        let now = automation::now_ms();
+        for screen in &screens {
+            let Some(src) = self.automation.resolve_source(screen).cloned() else {
+                continue;
+            };
+            let automation::Source::Playlist { id } = src else {
+                continue;
+            };
+            let Some(pl) = self.automation.playlist(&id).cloned() else {
+                continue;
+            };
+            if pl.items.is_empty() {
+                continue;
+            }
+            let rng = automation_seed(now, screen);
+            let cur = self.automation.cursors.get(screen).cloned();
+            match cur {
+                Some(c) if c.playlist_id == id => {
+                    if c.next_at_ms == u64::MAX || now < c.next_at_ms {
+                        continue;
+                    }
+                    let index = c.index.min(pl.items.len() - 1);
+                    match pl.next_index(Some(index), rng) {
+                        Some(next) => {
+                            self.automation.cursors.insert(
+                                screen.clone(),
+                                automation::PlaylistCursor {
+                                    playlist_id: id.clone(),
+                                    index: next,
+                                    next_at_ms: now
+                                        .saturating_add(pl.interval_secs.saturating_mul(1000)),
+                                },
+                            );
+                            self.apply_playlist_item(screen, &pl, next);
+                        }
+                        None => {
+                            self.automation.cursors.insert(
+                                screen.clone(),
+                                automation::PlaylistCursor {
+                                    playlist_id: id.clone(),
+                                    index,
+                                    next_at_ms: u64::MAX,
+                                },
+                            );
+                        }
+                    }
+                    dirty = true;
+                }
+                _ => {
+                    if let Some(idx) = pl.next_index(None, rng) {
+                        self.automation.cursors.insert(
+                            screen.clone(),
+                            automation::PlaylistCursor {
+                                playlist_id: id.clone(),
+                                index: idx,
+                                next_at_ms: now
+                                    .saturating_add(pl.interval_secs.saturating_mul(1000)),
+                            },
+                        );
+                        self.apply_playlist_item(screen, &pl, idx);
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        if dirty {
+            self.persist_automation();
         }
     }
 
@@ -8410,6 +9029,33 @@ fn engine_color_icon(i: usize) -> &'static str {
     }
 }
 
+fn fmt_minute(m: u16) -> String {
+    if m >= 1440 {
+        "24:00".to_string()
+    } else {
+        format!("{:02}:{:02}", m / 60, m % 60)
+    }
+}
+
+fn fmt_interval(secs: u64) -> String {
+    if secs % 60 == 0 {
+        format!("{} 分钟", secs / 60)
+    } else {
+        format!("{} 秒", secs)
+    }
+}
+
+fn automation_seed(now_ms: u64, screen: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in screen.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h ^= now_ms;
+    h = h.wrapping_mul(0x100000001b3);
+    h ^ (h >> 33)
+}
+
 /// 参数面板里的一行：上面小字标签，下面控件。
 fn param_row<'a>(label: &'a str, control: Element<'a, Message>) -> Element<'a, Message> {
     // 桌面版 infoTable：标签在左，控件在右，各占一半。
@@ -8722,6 +9368,563 @@ impl AppModel {
             .spacing(8.0)
             .height(Length::Fill)
             .into()
+    }
+
+    fn view_automation(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+        let labels = ["播放列表", "配置档", "情景模式"];
+        let mut tabs = widget::row::with_capacity(3).spacing(2.0);
+        for (i, label) in labels.iter().enumerate() {
+            let on = i == self.automation_tab.min(2);
+            tabs = tabs.push(
+                widget::button::custom(
+                    widget::container(widget::text(*label).size(12.5))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center),
+                )
+                .class(if on {
+                    we_ui::filled_class()
+                } else {
+                    we_ui::ghost_class()
+                })
+                .padding([0.0, 4.0])
+                .height(Length::Fixed(crate::ui::SOURCE_ROW_H))
+                .width(Length::FillPortion(1))
+                .on_press_down(Message::AutomationTab(i)),
+            );
+        }
+        let body: Element<'_, Message> = match self.automation_tab {
+            1 => self.view_automation_profiles(),
+            2 => self.view_automation_scenes(),
+            _ => self.view_automation_playlists(),
+        };
+        widget::column::with_capacity(2)
+            .push(tabs)
+            .push(
+                widget::scrollable(
+                    widget::container(body)
+                        .width(Length::Fill)
+                        .padding([10.0, 0.0, 0.0, 0.0]),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill),
+            )
+            .spacing(spacing.space_xs)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn view_automation_playlists(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+        let mut col = widget::column::with_capacity(10).spacing(spacing.space_xs);
+        let mut list = widget::column::with_capacity(self.automation.playlists.len() + 2)
+            .spacing(spacing.space_xxs);
+        list = list.push(we_ui::wide_button(
+            "新建播放列表",
+            "list-add-symbolic",
+            we_ui::filled_class(),
+            Message::PlaylistNew,
+        ));
+        if self.automation.playlists.is_empty() {
+            list = list.push(we_ui::label(
+                "还没有播放列表。新建后从「壁纸」页选中一条，再回来点「添加当前选中的壁纸」。",
+                11.0,
+                we_ui::ink_dim(),
+            ));
+        }
+        for pl in &self.automation.playlists {
+            let selected = self.playlist_sel.as_deref() == Some(pl.id.as_str());
+            let mut row = widget::row::with_capacity(3)
+                .spacing(spacing.space_xxs)
+                .align_y(Alignment::Center);
+            row = row.push(
+                widget::button::custom(we_ui::label(
+                    format!(
+                        "{}（{} 项 · {}）",
+                        pl.name,
+                        pl.items.len(),
+                        pl.mode.label()
+                    ),
+                    12.0,
+                    we_ui::ink_text(),
+                ))
+                .class(if selected {
+                    we_ui::filled_class()
+                } else {
+                    we_ui::gray_class()
+                })
+                .padding([3, 8])
+                .on_press_down(Message::PlaylistSelect(pl.id.clone())),
+            );
+            row = row.push(we_ui::icon_button(
+                "删除",
+                "user-trash-symbolic",
+                we_ui::gray_class(),
+                Message::PlaylistDelete(pl.id.clone()),
+            ));
+            list = list.push(row);
+        }
+        col = col.push(crate::ui::group_box("播放列表", list));
+
+        let Some(pl) = self
+            .playlist_sel
+            .as_deref()
+            .and_then(|id| self.automation.playlist(id))
+        else {
+            return col.into();
+        };
+        let screens = self.connected_screen_names();
+        let mut ed = widget::column::with_capacity(10).spacing(spacing.space_xs);
+        ed = ed.push(param_row(
+            "名称",
+            widget::text_input("播放列表名称", &pl.name)
+                .on_input(Message::PlaylistNameChanged)
+                .width(Length::Fixed(260.0))
+                .into(),
+        ));
+        ed = ed.push(param_row(
+            "播放模式",
+            we_ui::icon_button(
+                pl.mode.label(),
+                "media-playlist-repeat-symbolic",
+                we_ui::gray_class(),
+                Message::PlaylistModeCycle(pl.id.clone()),
+            ),
+        ));
+        let interval_row: Element<'_, Message> = widget::row::with_capacity(5)
+            .spacing(spacing.space_xxs)
+            .align_y(Alignment::Center)
+            .push(we_ui::icon_button(
+                "−30 秒",
+                "list-remove-symbolic",
+                we_ui::gray_class(),
+                Message::PlaylistIntervalStep(pl.id.clone(), -30),
+            ))
+            .push(we_ui::label(
+                fmt_interval(pl.interval_secs),
+                12.0,
+                we_ui::ink_text(),
+            ))
+            .push(we_ui::icon_button(
+                "+30 秒",
+                "list-add-symbolic",
+                we_ui::gray_class(),
+                Message::PlaylistIntervalStep(pl.id.clone(), 30),
+            ))
+            .into();
+        ed = ed.push(param_row("切换间隔", interval_row));
+        let mut act = widget::row::with_capacity(4)
+            .spacing(spacing.space_xxs)
+            .align_y(Alignment::Center)
+            .push(we_ui::icon_button(
+                "启用（所有屏幕）",
+                "media-playback-start-symbolic",
+                we_ui::filled_class(),
+                Message::PlaylistActivateAll(pl.id.clone()),
+            ));
+        for s in &screens {
+            act = act.push(we_ui::icon_button(
+                format!("仅 {s}"),
+                "video-display-symbolic",
+                we_ui::gray_class(),
+                Message::PlaylistActivateScreen(pl.id.clone(), s.clone()),
+            ));
+        }
+        act = act.push(we_ui::icon_button(
+            "停止轮播",
+            "media-playback-stop-symbolic",
+            we_ui::gray_class(),
+            Message::PlaylistDeactivate,
+        ));
+        ed = ed.push(param_row("应用到屏幕", act.into()));
+
+        let selected_label = self
+            .selected
+            .as_deref()
+            .map(|id| format!("当前选中：{}", self.wallpaper_title(id)))
+            .unwrap_or_else(|| "当前没有选中的壁纸".to_string());
+        let mut add_row = widget::row::with_capacity(2)
+            .spacing(spacing.space_xs)
+            .align_y(Alignment::Center)
+            .push(we_ui::icon_button(
+                "添加当前选中的壁纸",
+                "list-add-symbolic",
+                we_ui::gray_class(),
+                Message::PlaylistAddSelected(pl.id.clone()),
+            ))
+            .push(we_ui::label(selected_label, 11.0, we_ui::ink_dim()));
+        ed = ed.push(add_row);
+
+        let mut items = widget::column::with_capacity(pl.items.len() + 1)
+            .spacing(spacing.space_xxs);
+        if pl.items.is_empty() {
+            items = items.push(we_ui::label(
+                "列表为空。先把当前选中的壁纸加进来。",
+                11.0,
+                we_ui::ink_dim(),
+            ));
+        }
+        for (i, wid) in pl.items.iter().enumerate() {
+            let active = self
+                .automation
+                .cursors
+                .values()
+                .filter(|c| c.playlist_id == pl.id)
+                .any(|c| c.index == i);
+            let mut row = widget::row::with_capacity(6)
+                .spacing(spacing.space_xxs)
+                .align_y(Alignment::Center);
+            row = row.push(we_ui::label(format!("{}.", i + 1), 11.0, we_ui::ink_dim()));
+            row = row.push(
+                widget::container(we_ui::label(
+                    format!(
+                        "{}{}",
+                        self.wallpaper_title(wid),
+                        if active { "（当前）" } else { "" }
+                    ),
+                    12.0,
+                    we_ui::ink_text(),
+                ))
+                .width(Length::Fill),
+            );
+            row = row.push(we_ui::icon_button(
+                "上移",
+                "go-up-symbolic",
+                we_ui::gray_class(),
+                Message::PlaylistMoveItem(pl.id.clone(), i, -1),
+            ));
+            row = row.push(we_ui::icon_button(
+                "下移",
+                "go-down-symbolic",
+                we_ui::gray_class(),
+                Message::PlaylistMoveItem(pl.id.clone(), i, 1),
+            ));
+            row = row.push(we_ui::icon_button(
+                "移除",
+                "list-remove-symbolic",
+                we_ui::red_class(),
+                Message::PlaylistRemoveItem(pl.id.clone(), i),
+            ));
+            items = items.push(row);
+        }
+        ed = ed.push(param_row("条目", items.into()));
+        col = col.push(crate::ui::group_box("列表编辑", ed));
+        col.into()
+    }
+
+    fn view_automation_profiles(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+        let mut col = widget::column::with_capacity(8).spacing(spacing.space_xs);
+        let mut list = widget::column::with_capacity(self.automation.profiles.len() + 2)
+            .spacing(spacing.space_xxs);
+        list = list.push(we_ui::wide_button(
+            "保存当前布局为配置档",
+            "document-save-symbolic",
+            we_ui::filled_class(),
+            Message::ProfileSaveCurrent,
+        ));
+        if self.automation.profiles.is_empty() {
+            list = list.push(we_ui::label(
+                "配置档保存各屏幕绑定的壁纸或播放列表。先在播放列表页/壁纸页布置好当前桌面，再保存。",
+                11.0,
+                we_ui::ink_dim(),
+            ));
+        }
+        for pf in &self.automation.profiles {
+            let selected = self.profile_sel.as_deref() == Some(pf.id.as_str());
+            let active = self.automation.active_profile.as_deref() == Some(pf.id.as_str());
+            let mut row = widget::row::with_capacity(4)
+                .spacing(spacing.space_xxs)
+                .align_y(Alignment::Center);
+            row = row.push(
+                widget::button::custom(we_ui::label(
+                    format!("{}{}", pf.name, if active { "（当前生效）" } else { "" }),
+                    12.0,
+                    we_ui::ink_text(),
+                ))
+                .class(if selected {
+                    we_ui::filled_class()
+                } else {
+                    we_ui::gray_class()
+                })
+                .padding([3, 8])
+                .on_press_down(Message::ProfileSelect(pf.id.clone())),
+            );
+            row = row.push(we_ui::icon_button(
+                "应用",
+                "media-playback-start-symbolic",
+                we_ui::gray_class(),
+                Message::ProfileApply(pf.id.clone()),
+            ));
+            row = row.push(we_ui::icon_button(
+                "删除",
+                "user-trash-symbolic",
+                we_ui::gray_class(),
+                Message::ProfileDelete(pf.id.clone()),
+            ));
+            list = list.push(row);
+        }
+        col = col.push(crate::ui::group_box("配置档", list));
+
+        if let Some(pf) = self
+            .profile_sel
+            .as_deref()
+            .and_then(|id| self.automation.profile(id))
+        {
+            let mut ed = widget::column::with_capacity(8).spacing(spacing.space_xs);
+            ed = ed.push(param_row(
+                "名称",
+                widget::text_input("配置档名称", &pf.name)
+                    .on_input(Message::ProfileNameChanged)
+                    .width(Length::Fixed(260.0))
+                    .into(),
+            ));
+            let default_txt = pf
+                .default_source
+                .as_ref()
+                .map(|s| self.source_label(s))
+                .unwrap_or_else(|| "未设置".to_string());
+            ed = ed.push(param_row(
+                "默认源（新屏幕）",
+                we_ui::label(default_txt, 12.0, we_ui::ink_text()),
+            ));
+            let mut lines = widget::column::with_capacity(pf.screens.len() + 1)
+                .spacing(spacing.space_xxs);
+            if pf.screens.is_empty() {
+                lines = lines.push(we_ui::label(
+                    "没有逐屏覆盖；所有屏幕使用默认源。",
+                    11.0,
+                    we_ui::ink_dim(),
+                ));
+            }
+            for (screen, src) in &pf.screens {
+                lines = lines.push(we_ui::label(
+                    format!("{screen}：{}", self.source_label(src)),
+                    12.0,
+                    we_ui::ink_text(),
+                ));
+            }
+            ed = ed.push(param_row("逐屏绑定", lines.into()));
+            let act = widget::row::with_capacity(2)
+                .spacing(spacing.space_xxs)
+                .push(we_ui::icon_button(
+                    "应用配置档",
+                    "media-playback-start-symbolic",
+                    we_ui::filled_class(),
+                    Message::ProfileApply(pf.id.clone()),
+                ))
+                .push(we_ui::icon_button(
+                    "删除配置档",
+                    "user-trash-symbolic",
+                    we_ui::gray_class(),
+                    Message::ProfileDelete(pf.id.clone()),
+                ));
+            ed = ed.push(act);
+            col = col.push(crate::ui::group_box("配置档详情", ed));
+        }
+        col.into()
+    }
+
+    fn view_automation_scenes(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+        let mut col = widget::column::with_capacity(8).spacing(spacing.space_xs);
+        let mut top = widget::row::with_capacity(4)
+            .spacing(spacing.space_xs)
+            .align_y(Alignment::Center);
+        top = top.push(we_ui::checkbox(
+            self.automation.smart_enabled,
+            Message::SmartEnabledToggle(!self.automation.smart_enabled),
+        ));
+        top = top.push(we_ui::label(
+            if self.automation.smart_enabled {
+                "情景模式已启用"
+            } else {
+                "情景模式已停用"
+            },
+            12.0,
+            we_ui::ink_text(),
+        ));
+        top = top.push(we_ui::icon_button(
+            "新建情景规则",
+            "list-add-symbolic",
+            we_ui::gray_class(),
+            Message::SceneNew,
+        ));
+        col = col.push(top);
+        col = col.push(we_ui::label(
+            "规则从上到下按优先级匹配，命中第一条后每秒检查；动作变化时才切换，不覆盖同一条规则下的手动修改。",
+            11.0,
+            we_ui::ink_dim(),
+        ));
+        if self.automation.scenes.is_empty() {
+            col = col.push(we_ui::label(
+                "还没有情景规则。先创建播放列表或配置档，再新建规则。",
+                11.0,
+                we_ui::ink_dim(),
+            ));
+        }
+        let connected = self.connected_screen_names();
+        for (idx, sc) in self.automation.scenes.iter().enumerate() {
+            let mut card = widget::column::with_capacity(8).spacing(spacing.space_xxs);
+            let mut head = widget::row::with_capacity(5)
+                .spacing(spacing.space_xxs)
+                .align_y(Alignment::Center);
+            head = head.push(we_ui::checkbox(
+                sc.enabled,
+                Message::SceneToggle(sc.id.clone()),
+            ));
+            head = head.push(
+                widget::container(we_ui::label(&sc.name, 12.5, we_ui::ink_text()))
+                    .width(Length::Fill),
+            );
+            head = head.push(we_ui::icon_button(
+                "上移",
+                "go-up-symbolic",
+                we_ui::gray_class(),
+                Message::SceneMove(sc.id.clone(), -1),
+            ));
+            head = head.push(we_ui::icon_button(
+                "下移",
+                "go-down-symbolic",
+                we_ui::gray_class(),
+                Message::SceneMove(sc.id.clone(), 1),
+            ));
+            head = head.push(we_ui::icon_button(
+                "删除",
+                "user-trash-symbolic",
+                we_ui::red_class(),
+                Message::SceneDelete(sc.id.clone()),
+            ));
+            card = card.push(head);
+
+            let action_label = match &sc.action {
+                automation::SmartAction::Profile { id } => format!(
+                    "配置档：{}",
+                    self.automation
+                        .profile(id)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| id.clone())
+                ),
+                automation::SmartAction::Playlist { id } => format!(
+                    "播放列表：{}",
+                    self.automation
+                        .playlist(id)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| id.clone())
+                ),
+            };
+            card = card.push(param_row(
+                "执行动作",
+                we_ui::icon_button(
+                    action_label,
+                    "media-playlist-repeat-symbolic",
+                    we_ui::gray_class(),
+                    Message::SceneActionCycle(sc.id.clone()),
+                ),
+            ));
+
+            let mut time_row = widget::row::with_capacity(9)
+                .spacing(4.0)
+                .align_y(Alignment::Center);
+            time_row = time_row
+                .push(we_ui::label(
+                    format!("开始 {}", fmt_minute(sc.conditions.start_minute)),
+                    11.0,
+                    we_ui::ink_text(),
+                ))
+                .push(we_ui::icon_button(
+                    "−30",
+                    "list-remove-symbolic",
+                    we_ui::gray_class(),
+                    Message::SceneStartStep(sc.id.clone(), -30),
+                ))
+                .push(we_ui::icon_button(
+                    "+30",
+                    "list-add-symbolic",
+                    we_ui::gray_class(),
+                    Message::SceneStartStep(sc.id.clone(), 30),
+                ))
+                .push(we_ui::label(
+                    format!("结束 {}", fmt_minute(sc.conditions.end_minute)),
+                    11.0,
+                    we_ui::ink_text(),
+                ))
+                .push(we_ui::icon_button(
+                    "−30",
+                    "list-remove-symbolic",
+                    we_ui::gray_class(),
+                    Message::SceneEndStep(sc.id.clone(), -30),
+                ))
+                .push(we_ui::icon_button(
+                    "+30",
+                    "list-add-symbolic",
+                    we_ui::gray_class(),
+                    Message::SceneEndStep(sc.id.clone(), 30),
+                ));
+            card = card.push(param_row("时间范围", time_row.into()));
+
+            let mut days = widget::row::with_capacity(7)
+                .spacing(3.0)
+                .align_y(Alignment::Center);
+            for d in 0..7u8 {
+                let on = sc.conditions.days_mask & (1u8 << d) != 0;
+                days = days.push(we_ui::icon_button(
+                    automation::NUMBER_DAYS[d as usize],
+                    if on {
+                        "emblem-ok-symbolic"
+                    } else {
+                        "window-close-symbolic"
+                    },
+                    if on {
+                        we_ui::filled_class()
+                    } else {
+                        we_ui::gray_class()
+                    },
+                    Message::SceneDayToggle(sc.id.clone(), d),
+                ));
+            }
+            card = card.push(param_row("星期", days.into()));
+
+            let mut cond_row = widget::row::with_capacity(2)
+                .spacing(6.0)
+                .align_y(Alignment::Center);
+            cond_row = cond_row
+                .push(we_ui::icon_button(
+                    sc.conditions.power.label(),
+                    "battery-symbolic",
+                    we_ui::gray_class(),
+                    Message::ScenePowerCycle(sc.id.clone()),
+                ))
+                .push(we_ui::icon_button(
+                    sc.conditions
+                        .outputs
+                        .as_ref()
+                        .map(|o| format!("显示器：{}", o.join(", ")))
+                        .unwrap_or_else(|| "显示器：任意".to_string()),
+                    "video-display-symbolic",
+                    we_ui::gray_class(),
+                    Message::SceneOutputsCycle(sc.id.clone()),
+                ));
+            if sc.conditions.outputs.is_some() && connected.is_empty() {
+                cond_row = cond_row.push(we_ui::label(
+                    "（当前没有已连接屏幕，规则不会命中）",
+                    10.5,
+                    we_ui::ink_dim(),
+                ));
+            }
+            card = card.push(param_row("条件", cond_row.into()));
+            col = col.push(crate::ui::group_box(
+                if idx == 0 {
+                    "情景规则（优先级最高）"
+                } else {
+                    "情景规则"
+                },
+                card,
+            ));
+        }
+        col.into()
     }
 
     fn view_settings(&self) -> Element<'_, Message> {
@@ -9875,6 +11078,7 @@ pub enum Page {
     Wallpapers,
     Workshop,
     Downloads,
+    Automation,
     Settings,
 }
 
