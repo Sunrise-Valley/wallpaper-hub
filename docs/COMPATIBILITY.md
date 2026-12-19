@@ -48,8 +48,10 @@ live wallpaper feature as unsupported.
   output. Applying a wallpaper without a target copies it to every screen (and stores
   it as the default for newly connected screens); per-screen assignments are stored in
   `~/.local/share/wallpaper-hub/screen_assignments.json`. Each output has its own
-  renderer, frame pacing and occlusion sleep. Spanning one wallpaper across screens is
-  not implemented. Scene/video audio plays from the primary output only; non-primary
+  renderer, frame pacing and occlusion sleep. Spanning one wallpaper across outputs is
+  supported (`we-ctl span` or Settings → Displays): outputs are laid out by their logical
+  position/size into a virtual canvas and each renders its slice. Scene/video audio plays
+  from the primary output only; non-primary
   outputs use `wl_pointer` for pointer-driven effects (the global cursor session is
   attached to the primary output).
 - Occlusion sleep is implemented per compositor protocol: COSMIC

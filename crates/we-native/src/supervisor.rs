@@ -40,6 +40,9 @@ struct Assignment {
 struct Assignments {
     default: Option<Assignment>,
     screens: BTreeMap<String, Assignment>,
+    /// 跨屏拼接的输出列表（span）；span_all=true 时自动包含所有已连接输出。
+    span: Vec<String>,
+    span_all: bool,
 }
 
 impl Assignments {
@@ -251,6 +254,45 @@ fn parse_assignments(text: &str) -> Option<Assignments> {
                             }
                         }
                     }
+                    "span" => {
+                        let b = text.as_bytes();
+                        i = skip_ws(text, i);
+                        if b.get(i) == Some(&b'[') {
+                            i += 1;
+                            loop {
+                                i = skip_ws(text, i);
+                                match b.get(i)? {
+                                    b']' => {
+                                        i += 1;
+                                        break;
+                                    }
+                                    b',' => i += 1,
+                                    b'"' => {
+                                        let (v, ni) = parse_json_string(text, i)?;
+                                        if !out.span.contains(&v) {
+                                            out.span.push(v);
+                                        }
+                                        i = ni;
+                                    }
+                                    _ => return None,
+                                }
+                            }
+                        } else {
+                            i = skip_json_value(text, i)?;
+                        }
+                    }
+                    "span_all" => {
+                        let rest = text[skip_ws(text, i)..].trim_start();
+                        if rest.starts_with("true") {
+                            out.span_all = true;
+                            i = skip_ws(text, i) + 4;
+                        } else if rest.starts_with("false") {
+                            out.span_all = false;
+                            i = skip_ws(text, i) + 5;
+                        } else {
+                            i = skip_json_value(text, i)?;
+                        }
+                    }
                     _ => i = skip_json_value(text, i)?,
                 }
             }
@@ -311,7 +353,16 @@ fn assignments_to_json(a: &Assignments) -> String {
     if !a.screens.is_empty() {
         s.push_str("\n  ");
     }
-    s.push_str("}\n}\n");
+    s.push_str("},\n  \"span_all\": ");
+    s.push_str(if a.span_all { "true" } else { "false" });
+    s.push_str(",\n  \"span\": [");
+    for (i, n) in a.span.iter().enumerate() {
+        if i > 0 {
+            s.push_str(", ");
+        }
+        s.push_str(&format!("\"{}\"", serve::jesc(n)));
+    }
+    s.push_str("]\n}\n");
     s
 }
 
@@ -418,6 +469,28 @@ fn session_locked() -> bool {
     matches!(text.trim(), "yes" | "true" | "1")
 }
 
+fn parse_num_field(json: &str, key: &str) -> Option<i64> {
+    let pat = format!("\"{key}\":");
+    let pos = json.find(&pat)? + pat.len();
+    let rest = json[pos..].trim_start();
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '-'))
+        .unwrap_or(rest.len());
+    if end == 0 {
+        return None;
+    }
+    rest[..end].parse().ok()
+}
+
+fn status_geom(json: &str) -> Option<(i32, i32, i32, i32)> {
+    Some((
+        parse_num_field(json, "output_x")? as i32,
+        parse_num_field(json, "output_y")? as i32,
+        parse_num_field(json, "output_w")? as i32,
+        parse_num_field(json, "output_h")? as i32,
+    ))
+}
+
 // ── supervisor ────────────────────────────────────────────────────────────
 
 struct Supervisor {
@@ -434,6 +507,8 @@ struct Supervisor {
     policy_line: Option<String>,
     locked: bool,
     last_lock_check: Instant,
+    /// 上次发给每个 worker 的 span 指令（避免每轮重复下发）
+    last_span: HashMap<String, String>,
 }
 
 /// 主屏切换时需要重建哪些正在运行的 worker。
@@ -499,6 +574,7 @@ impl Supervisor {
             policy_line: None,
             locked: false,
             last_lock_check: Instant::now() - Duration::from_secs(10),
+            last_span: HashMap::new(),
         }
     }
 
@@ -582,6 +658,7 @@ impl Supervisor {
     fn kill_worker(&mut self, name: &str, why: &str) {
         if let Some(mut w) = self.workers.remove(name) {
             eprintln!("[多屏] 停止 {name} 的 worker（{why}，pid={}）", w.child.id());
+            self.last_span.remove(name);
             w.stop();
         }
     }
@@ -780,6 +857,73 @@ impl Supervisor {
                 self.spawn_worker(name);
             }
         }
+        // 5) 跨屏拼接几何：拓扑/分辨率变化时同步切片
+        self.sync_span();
+    }
+
+    /// 根据各 worker 报告的输出逻辑几何，计算 span 虚拟画布并下发切片。
+    fn sync_span(&mut self) {
+        if self.workers.is_empty() {
+            return;
+        }
+        let connected = self.connected_names();
+        let mut targets: Vec<String> = if self.assignments.span_all {
+            connected.clone()
+        } else {
+            self.assignments
+                .span
+                .iter()
+                .filter(|n| self.workers.contains_key(*n))
+                .cloned()
+                .collect()
+        };
+        if self.assignments.span_all && targets != self.assignments.span {
+            self.assignments.span = targets.clone();
+            save_assignments(&self.assignments, &self.path);
+        }
+        let mut geoms: Vec<(String, (i32, i32, i32, i32))> = Vec::new();
+        if targets.len() >= 2 {
+            for n in &targets {
+                if let Some(w) = self.workers.get(n) {
+                    if let Ok(r) = w.query(r#"{"cmd":"status"}"#, STATUS_TIMEOUT) {
+                        if let Some(g) = status_geom(&r) {
+                            geoms.push((n.clone(), g));
+                        }
+                    }
+                }
+            }
+        }
+        let mut wanted: HashMap<String, String> = HashMap::new();
+        if geoms.len() >= 2 {
+            let min_x = geoms.iter().map(|(_, g)| g.0).min().unwrap();
+            let min_y = geoms.iter().map(|(_, g)| g.1).min().unwrap();
+            let max_x = geoms.iter().map(|(_, g)| g.0 + g.2).max().unwrap();
+            let max_y = geoms.iter().map(|(_, g)| g.1 + g.3).max().unwrap();
+            let canvas_w = (max_x - min_x).max(1);
+            let canvas_h = (max_y - min_y).max(1);
+            for (n, (x, y, w, h)) in &geoms {
+                let line = format!(
+                    "{{\"cmd\":\"span\",\"canvas_w\":{canvas_w},\"canvas_h\":{canvas_h},\"out_x\":{},\"out_y\":{},\"out_w\":{w},\"out_h\":{h}}}",
+                    x - min_x,
+                    y - min_y
+                );
+                wanted.insert(n.clone(), line);
+            }
+        }
+        let all: Vec<String> = self.workers.keys().cloned().collect();
+        for name in all {
+            let line = wanted
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| r#"{"cmd":"span","clear":true}"#.to_string());
+            if self.last_span.get(&name).map(|s| s == &line).unwrap_or(false) {
+                continue;
+            }
+            if let Some(w) = self.workers.get(&name) {
+                let _ = w.query(&line, STATUS_TIMEOUT);
+            }
+            self.last_span.insert(name, line);
+        }
     }
 
     fn status_json(&mut self) -> String {
@@ -835,9 +979,25 @@ impl Supervisor {
             return top;
         }
         top = replace_num_field(&top, "outputs", self.workers.len());
+        let span_json = format!(
+            "[{}]",
+            self.assignments
+                .span
+                .iter()
+                .map(|n| format!("\"{}\"", serve::jesc(n)))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
         inject_fields(
             top,
-            &[("screens", format!("[{}]", screens.join(",")))],
+            &[
+                ("screens", format!("[{}]", screens.join(","))),
+                ("span", span_json),
+                (
+                    "span_all",
+                    if self.assignments.span_all { "true" } else { "false" }.to_string(),
+                ),
+            ],
         )
     }
 
@@ -1079,6 +1239,50 @@ impl Supervisor {
                 self.broadcast_simple(&raw_line, "lock");
                 (format!("{{\"ok\":true,\"locked\":{locked}}}"), false)
             }
+            Cmd::Span { clear, target, geometry: _ } => {
+                if clear {
+                    self.assignments.span.clear();
+                    self.assignments.span_all = false;
+                } else {
+                    let connected = self.connected_names();
+                    match target {
+                        Target::All => {
+                            self.assignments.span_all = true;
+                            self.assignments.span = connected.clone();
+                        }
+                        Target::Only(v) => {
+                            if let Some(bad) = v.iter().find(|n| !self.workers.contains_key(*n)) {
+                                let msg = format!("没有名为 {bad} 的屏幕");
+                                let _ = writeln!(
+                                    conn,
+                                    "{{\"ok\":false,\"error\":\"{}\"}}",
+                                    serve::jesc(&msg)
+                                );
+                                let _ = conn.flush();
+                                return false;
+                            }
+                            self.assignments.span_all = false;
+                            self.assignments.span = v;
+                        }
+                    }
+                }
+                save_assignments(&self.assignments, &self.path);
+                self.sync_span();
+                let span_out: Vec<String> = self
+                    .assignments
+                    .span
+                    .iter()
+                    .map(|n| format!("\"{}\"", serve::jesc(n)))
+                    .collect();
+                (
+                    format!(
+                        "{{\"ok\":true,\"span\":[{}],\"span_all\":{}}}",
+                        span_out.join(","),
+                        self.assignments.span_all
+                    ),
+                    false,
+                )
+            }
             Cmd::Unknown(c) if c == "unassign" => {
                 let target = serve::parse_target(&raw_line);
                 let connected = self.connected_names();
@@ -1249,6 +1453,17 @@ mod tests {
         assert_eq!(parsed, a);
         assert_eq!(parsed.resolve("DP-1").unwrap().kind, "video");
         assert_eq!(parsed.resolve("HDMI-A-1").unwrap().kind, "scene");
+    }
+
+    #[test]
+    fn span_assignments_roundtrip() {
+        let mut a = Assignments::default();
+        a.span_all = true;
+        a.span = vec!["DP-1".into(), "HDMI-A-1".into()];
+        let text = assignments_to_json(&a);
+        let parsed = parse_assignments(&text).expect("span 应能解析");
+        assert!(parsed.span_all);
+        assert_eq!(parsed.span, a.span);
     }
 
     #[test]

@@ -4733,7 +4733,11 @@ impl SceneRenderer {
                 set_global_color([v[0], v[1], v[2], v[3], v[4], v[5]]);
             }
         }
-        let (cx0, cy0, cx1, cy1) = fit_rect(scene_w, scene_h, w as f32, h as f32, fit_mode);
+        let (cx0, cy0, cx1, cy1) = if let Some(span) = current_span_view() {
+            span_visible_rect(scene_w, scene_h, fit_mode, w as f32, h as f32, span)
+        } else {
+            fit_rect(scene_w, scene_h, w as f32, h as f32, fit_mode)
+        };
         // y 翻转放到**投影**上（配合默认的 `WE_CHAIN_MODE=trs` 原始 y-up 场景坐标；
         // 对应桌面版的 y 向下视口）。旧的 fold/old 路径需要 `WE_PROJ_FLIP=0`。
         let trs_chain = std::env::var("WE_CHAIN_MODE")
@@ -18419,7 +18423,56 @@ fn scene_clock_step(
 /// 为什么用全局而不是构造参数：`SceneRenderer::open/open_window` 的签名被内核和命令行两边用着，
 /// 加参数会牵动一堆调用点；而"取景模式"本来就是**进程级**的显示策略，全局正好。
 /// 改完之后**必须重建渲染器**（投影矩阵是 `build` 时烘进每一趟的）。
-static FIT_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+
+/// 跨屏拼接（span）：一个虚拟画布 `canvas_w × canvas_h`，本输出负责其中
+/// `(out_x, out_y, out_w, out_h)` 这一块（逻辑像素，y 向下）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpanView {
+    pub canvas_w: f32,
+    pub canvas_h: f32,
+    pub out_x: f32,
+    pub out_y: f32,
+    pub out_w: f32,
+    pub out_h: f32,
+}
+
+static SPAN_VIEW: std::sync::Mutex<Option<SpanView>> = std::sync::Mutex::new(None);
+
+/// 设置/清除当前进程的 span 切片（每个 worker 进程各有一份）。
+/// 场景需要重建渲染器；视频/图片在各自路径按它取景。
+pub fn set_span_view(view: Option<SpanView>) {
+    if let Ok(mut g) = SPAN_VIEW.lock() {
+        *g = view;
+    }
+}
+
+pub fn current_span_view() -> Option<SpanView> {
+    SPAN_VIEW.lock().ok().and_then(|g| *g)
+}
+
+/// 在 span 模式下，把"整张虚拟画布按 fit 模式取景"的矩形裁出当前输出那一块。
+/// 返回场景坐标 `(cx0, cy0, cx1, cy1)`，其中 `cy0 < cy1`（bottom/top），
+/// 与 [`fit_rect`] 的返回口径一致（y 向上；`out_y` 从虚拟画布顶部往下）。
+fn span_visible_rect(
+    scene_w: f32,
+    scene_h: f32,
+    fit_mode: FitMode,
+    w: f32,
+    h: f32,
+    span: SpanView,
+) -> (f32, f32, f32, f32) {
+    let (x0, y0, x1, y1) = fit_rect(scene_w, scene_h, span.canvas_w, span.canvas_h, fit_mode);
+    let fx0 = (span.out_x / span.canvas_w).clamp(0.0, 1.0);
+    let fx1 = ((span.out_x + span.out_w) / span.canvas_w).clamp(0.0, 1.0);
+    let fy0 = (span.out_y / span.canvas_h).clamp(0.0, 1.0);
+    let fy1 = ((span.out_y + span.out_h) / span.canvas_h).clamp(0.0, 1.0);
+    let nx0 = x0 + (x1 - x0) * fx0;
+    let nx1 = x0 + (x1 - x0) * fx1;
+    let ny_top = y1 - (y1 - y0) * fy0;
+    let ny_bottom = y1 - (y1 - y0) * fy1;
+    let _ = (w, h);
+    (nx0, ny_bottom, nx1, ny_top)
+}static FIT_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
 
 /// 设置全局取景模式（内核的 `set fit=…` 用它）。改完请重建渲染器：`self.scene = None`。
 pub fn set_global_fit(mode: FitMode) {
@@ -21033,3 +21086,40 @@ mod material_color_tests {
     }
 }
 
+
+#[cfg(test)]
+mod span_view_tests {
+    use super::*;
+
+    #[test]
+    fn span_full_canvas_matches_fit_and_slices_halves() {
+        let span = SpanView {
+            canvas_w: 3840.0,
+            canvas_h: 1080.0,
+            out_x: 0.0,
+            out_y: 0.0,
+            out_w: 3840.0,
+            out_h: 1080.0,
+        };
+        let full = span_visible_rect(3840.0, 2160.0, FitMode::Cover, 3840.0, 1080.0, span);
+        let base = fit_rect(3840.0, 2160.0, 3840.0, 1080.0, FitMode::Cover);
+        for (a, b) in [(full.0, base.0), (full.1, base.1), (full.2, base.2), (full.3, base.3)] {
+            assert!((a - b).abs() < 1e-4, "{full:?} vs {base:?}");
+        }
+        // 左右各一半：场景可见区 x 也应正好切成两半，且 y 相同
+        let left = SpanView { canvas_w: 3840.0, out_x: 0.0, out_w: 1920.0, ..span };
+        let right = SpanView { canvas_w: 3840.0, out_x: 1920.0, out_w: 1920.0, ..span };
+        let l = span_visible_rect(3840.0, 2160.0, FitMode::Cover, 1920.0, 1080.0, left);
+        let r = span_visible_rect(3840.0, 2160.0, FitMode::Cover, 1920.0, 1080.0, right);
+        assert!((l.2 - r.0).abs() < 1e-3, "左右切片应在中点无缝衔接: {l:?} {r:?}");
+        assert!((l.0 - base.0).abs() < 1e-3 && (r.2 - base.2).abs() < 1e-3);
+        assert!((l.1 - base.1).abs() < 1e-3 && (r.3 - base.3).abs() < 1e-3);
+        // 上下两半（竖排）：top 切片拿场景上半（y 大的那一半）
+        let vtop = SpanView { canvas_w: 1920.0, canvas_h: 2160.0, out_x: 0.0, out_y: 0.0, out_w: 1920.0, out_h: 1080.0 };
+        let vbottom = SpanView { canvas_w: 1920.0, canvas_h: 2160.0, out_x: 0.0, out_y: 1080.0, out_w: 1920.0, out_h: 1080.0 };
+        let vt = span_visible_rect(3840.0, 2160.0, FitMode::Contain, 1920.0, 1080.0, vtop);
+        let vb = span_visible_rect(3840.0, 2160.0, FitMode::Contain, 1920.0, 1080.0, vbottom);
+        assert!((vt.1 - vb.3).abs() < 1e-3, "上下切片应在中点衔接: {vt:?} {vb:?}");
+        assert!(vt.3 > vt.1 && vb.3 > vb.1);
+    }
+}

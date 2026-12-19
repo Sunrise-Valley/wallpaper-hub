@@ -98,6 +98,16 @@ pub fn cmd_set_sleep_policy(
     )
 }
 
+/// 开启跨屏拼接（所有已连接输出共用一张虚拟画布）。
+pub fn cmd_span_all() -> String {
+    r#"{"cmd":"span","outputs":"all"}"#.to_string()
+}
+
+/// 关闭跨屏拼接，恢复普通逐屏取景。
+pub fn cmd_span_clear() -> String {
+    r#"{"cmd":"span","clear":true}"#.to_string()
+}
+
 // ── 鼠标位（鼠标驱动特效用）──────────────────────────────────────────────────
 //
 // `{"cmd":"mouse","x":..,"y":..}`：**屏幕归一化 `[0,1]`，y 从屏幕顶往下**。
@@ -485,6 +495,9 @@ pub struct Status {
     /// 省电策略当前命中的遮挡状态 / 动作（旧内核没有 ⇒ 空串）
     pub policy_state: String,
     pub policy_mode: String,
+    /// 当前跨屏拼接（span）涉及哪些输出；空 = 未开启
+    pub span: Vec<String>,
+    pub span_all: bool,
 }
 
 /// 多屏状态里的一块屏幕（`status.screens[]`）。
@@ -589,6 +602,8 @@ impl Status {
             screens: parse_screens(json),
             policy_state: raw_value(json, "policy_state").unwrap_or_default(),
             policy_mode: raw_value(json, "policy_mode").unwrap_or_default(),
+            span: parse_span_ids(json),
+            span_all: get_bool(json, "span_all"),
         })
     }
 }
@@ -631,6 +646,18 @@ fn parse_screens(json: &str) -> Vec<ScreenStatus> {
             error: s(it, "error"),
         })
         .collect()
+}
+
+fn parse_span_ids(json: &str) -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|v| v.get("span").and_then(|x| x.as_array()).cloned())
+        .map(|arr| {
+            arr.into_iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 // ── 把 UI 的壁纸条目翻译成内核能播的文件 ────────────────────────────────────

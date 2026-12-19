@@ -12,6 +12,8 @@
                                                         #   （内核按 id 在本地库根目录里找：默认 ~/Pictures/Wallpapers，
                                                         #   旧 ~/Templates 作为次级目录）
   ./we-ctl unassign [--output <屏幕> | --outputs A,B]   # 取消逐屏绑定，回到默认壁纸（省略=清除所有逐屏绑定）
+  ./we-ctl span [all | --outputs A,B | --output <屏幕>]  # 跨屏拼接（一张虚拟画布按输出物理布局切片）
+  ./we-ctl span off                                     # 关闭跨屏拼接
   ./we-ctl pause | resume | quit
   ./we-ctl mouse <x,y> [--output <屏幕> | --outputs A,B]  # 鼠标位置（归一化 0..1，y 向下；与内核同一口径）
   ./we-ctl dump <前缀> [张数=10] [--output]              # 帧转储：把接下来 N 帧的上屏画面存成 PNG（内核侧渲染；上限 10 帧，编码在内核 worker 线程）
@@ -29,7 +31,7 @@
 
 默认 socket: $XDG_RUNTIME_DIR/we-native.sock
 
-多屏目标（只适用于 apply-* / set / set-prop / mouse / unassign）:
+多屏目标（只适用于 apply-* / set / set-prop / mouse / unassign / span）:
   --output <屏幕>       只针对一块屏幕（连接器名，如 HDMI-A-1 / DP-1；从 `we-ctl status`
                         的 screens[].name 或 `we-native --list-outputs` 查看）
   --outputs A,B,C       只针对多块屏幕（逗号分隔；all 或 * = 所有屏幕）
@@ -105,6 +107,7 @@ TARGETABLE_COMMANDS = {
     "set-prop",
     "mouse",
     "unassign",
+    "span",
 }
 ALL_COMMANDS = TARGETABLE_COMMANDS | {
     "status",
@@ -234,7 +237,7 @@ def main(argv: list[str]) -> int:
     if cmd == "dump":
         target_used = any(t == "--outputs" or t.startswith("--outputs=") for t in argv)
     if target_used and cmd not in TARGETABLE_COMMANDS:
-        print(f"用法错误：{cmd} 不支持多屏目标（只适用于 apply-* / set / set-prop / mouse / unassign；{TARGET_USAGE}）", file=sys.stderr)
+        print(f"用法错误：{cmd} 不支持多屏目标（只适用于 apply-* / set / set-prop / mouse / unassign / span；{TARGET_USAGE}）", file=sys.stderr)
         return 2
     req: dict
     # 只有 `audio sinks` 走这条：回执打完要顺手打一份人类可读的表
@@ -254,6 +257,27 @@ def main(argv: list[str]) -> int:
             return 2
         req = {"cmd": "unassign"}
         add_target(req, target)
+    elif cmd == "span":
+        rest = args[1:]
+        if target is not None:
+            if rest:
+                print("用法: we-ctl span [all | off | --output <屏幕> | --outputs A,B]", file=sys.stderr)
+                return 2
+            req = {"cmd": "span"}
+            add_target(req, target)
+        elif not rest or rest == ["all"]:
+            req = {"cmd": "span", "outputs": "all"}
+        elif rest in (["off"], ["clear"], ["none"]):
+            req = {"cmd": "span", "clear": True}
+        elif len(rest) == 1:
+            names = [x.strip() for x in rest[0].split(",") if x.strip()]
+            if not names:
+                print("用法: we-ctl span [all | off | A,B]", file=sys.stderr)
+                return 2
+            req = {"cmd": "span", "outputs": names}
+        else:
+            print("用法: we-ctl span [all | off | --output <屏幕> | --outputs A,B | A,B]", file=sys.stderr)
+            return 2
     elif cmd in ("pause", "resume", "quit"):
         req = {"cmd": cmd}
     elif cmd == "audio":

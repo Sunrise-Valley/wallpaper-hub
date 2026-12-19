@@ -579,6 +579,9 @@ pub enum Message {
     SleepLowFpsStep(i64),
     /// 省电：部分遮挡面积阈值 ±delta（百分点）
     SleepPartialPercentStep(i64),
+    /// 跨屏拼接：所有屏幕拼成一张虚拟画布 / 关闭
+    SpanAll,
+    SpanOff,
     /// **音频分析跟哪一路输出**：`"default"` = 跟随系统默认，其余 = sink 名（内核按名字解析）。
     AudioSinkSet(String),
     /// 音频分析：重新枚举可用输出（拿不到列表时那个「重新枚举」按钮）
@@ -2366,6 +2369,22 @@ impl cosmic::Application for AppModel {
                 self.config.sleep_partial_percent = v;
                 self.write_config();
                 self.push_sleep_policy(&format!("设置页：部分遮挡阈值 → {v}%"));
+            }
+            Message::SpanAll => {
+                let ok = native::request_async(native::cmd_span_all());
+                self.native_note = Some(if ok {
+                    "已请求跨屏拼接（所有屏幕）".into()
+                } else {
+                    "内核没连上，无法开启跨屏拼接".into()
+                });
+            }
+            Message::SpanOff => {
+                let ok = native::request_async(native::cmd_span_clear());
+                self.native_note = Some(if ok {
+                    "已关闭跨屏拼接".into()
+                } else {
+                    "内核没连上，无法关闭跨屏拼接".into()
+                });
             }
             Message::RestartKernel => {
                 // 内核是 systemd 用户服务；界面只发一条 systemctl restart（阻塞约 1 秒）
@@ -10521,6 +10540,38 @@ impl AppModel {
                 screens_col = screens_col.push(row);
             }
         }
+        let span_now = self
+            .native
+            .as_ref()
+            .map(|n| n.span.clone())
+            .unwrap_or_default();
+        let mut span_row = widget::row::with_capacity(2)
+            .spacing(spacing.space_xxs)
+            .align_y(Alignment::Center)
+            .push(we_ui::icon_button(
+                "拼接所有屏幕",
+                "video-display-symbolic",
+                we_ui::filled_class(),
+                Message::SpanAll,
+            ))
+            .push(we_ui::icon_button(
+                "关闭拼接",
+                "window-close-symbolic",
+                we_ui::gray_class(),
+                Message::SpanOff,
+            ));
+        screens_col = screens_col.push(param_row("跨屏拼接（Span）", span_row.into()));
+        screens_col = screens_col.push(we_ui::label(
+            if span_now.is_empty() {
+                "跨屏拼接：未开启（各屏幕独立/复制显示完整壁纸）。开启后所有屏幕拼成一张虚拟画布，每块屏幕显示对应切片。".to_string()
+            } else if span_now.len() == 1 {
+                format!("跨屏拼接：{}（至少需要 2 块屏幕才会生效）", span_now.join(", "))
+            } else {
+                format!("跨屏拼接进行中：{}", span_now.join(" + "))
+            },
+            11.0,
+            we_ui::ink_dim(),
+        ));
         screens_col = screens_col.push(we_ui::label(
             "在壁纸详情面板点「应用（所有屏幕）」会把壁纸复制到所有屏幕；\
              点多块屏幕时出现的「仅 <屏幕名>」可给单独一块屏幕设壁纸。",

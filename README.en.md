@@ -155,9 +155,9 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
 - Wayland only; GNOME can only use the hub UI, X11 is unsupported.
 - Multi-monitor: copy-to-all is the default, and each screen can also have its own
   wallpaper (`status.screens` / control-plane `outputs` targets). Each output renders,
-  paces and sleep-gates independently; spanning a single wallpaper across screens and
-  per-screen property overrides are not implemented yet, and scene/video audio plays
-  from the primary output only.
+  paces and sleep-gates independently; spanning a single wallpaper across outputs is
+  available from Settings → Displays or `we-ctl span`; per-screen property overrides are
+  not implemented yet, and scene/video audio plays from the primary output only.
 - Some scenes reference built-in shaders/models. Official Wallpaper Engine built-in
   assets are **not bundled** in this repository or its packages: they are read at
   runtime from a locally installed Wallpaper Engine (Steam app 431960). The renderer

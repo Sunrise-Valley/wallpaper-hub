@@ -83,6 +83,7 @@ mod supervisor;
 mod ovdump;
 /// a submit that never comes back (pure logic + exit code).
 mod commit_guard;
+use we_scene_render::SpanView;
 /// 生成代码位于 cosmic_toplevel.rs 内层的同名模块，这里起个别名少一层
 use cosmic_toplevel::cosmic_toplevel as ct;
 use std::io::Write as _;
@@ -499,7 +500,7 @@ fn evaluate_policy(
 // 每秒空转一万六千次、白烧 0.3 个核）。换成 socketpair 这种 self-pipe 写法：
 // 写一字节 = 唤醒，读一次 = 排空，语义不含糊。（诊断计数保留在 status 里备查。）
 mod serve {
-    use super::{SaveMode, SleepPolicy};
+    use super::{SaveMode, SleepPolicy, SpanView};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::fd::RawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -590,6 +591,12 @@ mod serve {
         SetPolicy(SleepPolicy),
         /// 会话锁屏状态（由 supervisor 轮询 logind 后广播）。
         Lock { locked: bool },
+        /// 跨屏拼接：supervisor 下发给 worker 的切片几何；外部 `span` 命令由 supervisor 解析。
+        Span {
+            clear: bool,
+            target: Target,
+            geometry: Option<SpanView>,
+        },
         Unknown(String),
     }
 
@@ -776,6 +783,23 @@ mod serve {
             Some("lock") => Cmd::Lock {
                 locked: bool_field(line, "locked"),
             },
+            Some("span") => {
+                let geometry = f32_field(line, "canvas_w").and_then(|cw| {
+                    Some(SpanView {
+                        canvas_w: cw,
+                        canvas_h: f32_field(line, "canvas_h")?,
+                        out_x: f32_field(line, "out_x").unwrap_or(0.0),
+                        out_y: f32_field(line, "out_y").unwrap_or(0.0),
+                        out_w: f32_field(line, "out_w")?,
+                        out_h: f32_field(line, "out_h")?,
+                    })
+                });
+                Cmd::Span {
+                    clear: bool_field(line, "clear"),
+                    target: parse_target(line),
+                    geometry,
+                }
+            }
             other => Cmd::Unknown(other.unwrap_or("").to_string()),
         }
     }
@@ -1942,6 +1966,7 @@ fn main() {
         need_resume: false,
         stored_source: None,
         stored_fps: None,
+        span_view: None,
         render_scale: std::env::var("WE_RENDER_SCALE").unwrap_or_else(|_| "physical".to_string()),
         sound_on: std::env::var("WE_SOUND").map(|v| v != "0").unwrap_or(true),
         time_scale: we_scene_render::time_scale(),
@@ -2742,6 +2767,8 @@ struct Wall {
     need_resume: bool,
     stored_source: Option<(String, String)>,
     stored_fps: Option<u64>,
+    /// 跨屏拼接切片（None = 正常单屏取景）
+    span_view: Option<SpanView>,
     /// 渲染尺寸：physical（默认，锐）/ logical（省 GPU）
     render_scale: String,
     /// 配乐总开关（`set sound=off` / `WE_SOUND=0`）：机制就一个，策略留给界面
@@ -3306,7 +3333,11 @@ fn normalize_global(x: f32, y: f32, base: (f32, f32)) -> (f32, f32) {
             .create_buffer(iw, ih, stride, wl_shm::Format::Argb8888)
             .expect("create buffer");
         let t0 = std::time::Instant::now();
-        blit_cover(&self.image, canvas, bw, bh);
+        if let Some(span) = self.span_view {
+            blit_span(&self.image, canvas, bw, bh, span);
+        } else {
+            blit_cover(&self.image, canvas, bw, bh);
+        }
         let ms = t0.elapsed().as_millis();
 
         wl_surface.damage_buffer(0, 0, iw, ih);
@@ -3959,12 +3990,63 @@ impl Wall {
         // 多屏 supervisor 通过 worker 的 output_list 发现输出热插拔
         // （worker 的 Wayland 连接能看到全部输出，即使它自己只给一块建表面）。
         if let Some(body) = out.strip_suffix('}') {
+            let geom = self.target_output_geom();
+            let geom_fields = match geom {
+                Some((_, x, y, w, h)) => format!(
+                    ",\"output_x\":{x},\"output_y\":{y},\"output_w\":{w},\"output_h\":{h}"
+                ),
+                None => String::new(),
+            };
             out = format!(
-                "{body},\"output_list\":{}}}",
+                "{body},\"output_list\":{}{geom_fields}}}",
                 self.output_list_json()
             );
         }
         out
+    }
+
+    /// 本 worker 目标输出的逻辑几何 `(name, x, y, w, h)`（给 supervisor 算 span 画布）。
+    fn target_output_geom(&self) -> Option<(String, i32, i32, i32, i32)> {
+        let target = self.target_output.as_deref();
+        for output in self.output_state.outputs() {
+            let Some(info) = self.output_state.info(&output) else {
+                continue;
+            };
+            let Some(name) = info.name.clone() else {
+                continue;
+            };
+            if let Some(t) = target {
+                if name != t {
+                    continue;
+                }
+            }
+            let (x, y) = info.logical_position.unwrap_or(info.location);
+            let size = info.logical_size.or_else(|| {
+                let m = info
+                    .modes
+                    .iter()
+                    .find(|m| m.current)
+                    .or_else(|| info.modes.iter().find(|m| m.preferred))?;
+                let (mut w, mut h) = m.dimensions;
+                match info.transform {
+                    wayland_client::protocol::wl_output::Transform::_90
+                    | wayland_client::protocol::wl_output::Transform::_270
+                    | wayland_client::protocol::wl_output::Transform::Flipped90
+                    | wayland_client::protocol::wl_output::Transform::Flipped270 => {
+                        std::mem::swap(&mut w, &mut h);
+                    }
+                    _ => {}
+                }
+                let scale = info.scale_factor.max(1);
+                Some((w / scale, h / scale))
+            });
+            if let Some((w, h)) = size {
+                if w > 0 && h > 0 {
+                    return Some((name, x, y, w, h));
+                }
+            }
+        }
+        None
     }
 
     /// 当前连接看到的所有输出名（JSON 字符串数组）。
@@ -4544,6 +4626,32 @@ impl Wall {
                 }
                 }
             }
+            serve::Cmd::Span {
+                clear,
+                target: _,
+                geometry,
+            } => {
+                let want = if clear { None } else { geometry };
+                if want != self.span_view {
+                    self.span_view = want;
+                    we_scene_render::set_span_view(want);
+                    if self.scene.is_some() {
+                        self.rebuild_scene();
+                    }
+                    if self.image_path.is_some() {
+                        self.redraw_all();
+                    }
+                    println!("[跨屏] span 切片更新：{want:?}");
+                }
+                let reply = match self.span_view {
+                    Some(v) => format!(
+                        "{{\"ok\":true,\"span\":{{\"canvas_w\":{},\"canvas_h\":{},\"out_x\":{},\"out_y\":{},\"out_w\":{},\"out_h\":{}}}}}",
+                        v.canvas_w, v.canvas_h, v.out_x, v.out_y, v.out_w, v.out_h
+                    ),
+                    None => "{\"ok\":true,\"span\":null}".to_string(),
+                };
+                (reply, false)
+            }
             serve::Cmd::Unknown(c) => (
                 format!("{{\"ok\":false,\"error\":\"未知命令 {}\"}}", serve::jesc(&c)),
                 false,
@@ -4891,7 +4999,11 @@ impl Wall {
         wl_surface.damage_buffer(0, 0, fw as i32, fh as i32);
         let _ = buffer.attach_to(&wl_surface);
         if let Some(vp) = &self.surfaces[0].viewport {
-            let (sx, sy, sw, sh) = cover_crop(fw, fh, lw, lh);
+            let (sx, sy, sw, sh) = if let Some(span) = self.span_view {
+                span_source_crop(fw, fh, span)
+            } else {
+                cover_crop(fw, fh, lw, lh)
+            };
             vp.set_source(sx, sy, sw, sh);
             vp.set_destination(lw as i32, lh as i32);
         }
@@ -6624,6 +6736,75 @@ fn cover_crop(fw: u32, fh: u32, pw: u32, ph: u32) -> (f64, f64, f64, f64) {
     } else {
         let ch = fw as f64 / target;
         (0.0, (fh as f64 - ch) / 2.0, fw as f64, ch)
+    }
+}
+
+/// span 模式下从视频帧里取本输出负责的源矩形（像素坐标，y 向下）。
+fn span_source_crop(fw: u32, fh: u32, span: SpanView) -> (f64, f64, f64, f64) {
+    let target = span.canvas_w / span.canvas_h;
+    let src = fw as f32 / fh as f32;
+    let (fx, fy, fsw, fsh) = if src > target {
+        let cw = fh as f32 * target;
+        ((fw as f32 - cw) / 2.0, 0.0, cw, fh as f32)
+    } else {
+        let ch = fw as f32 / target;
+        (0.0, (fh as f32 - ch) / 2.0, fw as f32, ch)
+    };
+    let fx0 = (span.out_x / span.canvas_w).clamp(0.0, 1.0);
+    let fx1 = ((span.out_x + span.out_w) / span.canvas_w).clamp(0.0, 1.0);
+    let fy0 = (span.out_y / span.canvas_h).clamp(0.0, 1.0);
+    let fy1 = ((span.out_y + span.out_h) / span.canvas_h).clamp(0.0, 1.0);
+    let x0 = (fx + fsw * fx0) as f64;
+    let y0 = (fy + fsh * fy0) as f64;
+    let w = (fsw * (fx1 - fx0)).max(1.0) as f64;
+    let h = (fsh * (fy1 - fy0)).max(1.0) as f64;
+    (x0, y0, w, h)
+}
+
+/// span 模式的图片：整张虚拟画布 cover 后，只采样本输出那一块。
+fn blit_span(src: &image::RgbaImage, canvas: &mut [u8], w: u32, h: u32, span: SpanView) {
+    let (sw, sh) = src.dimensions();
+    if sw == 0 || sh == 0 || span.canvas_w <= 0.0 || span.canvas_h <= 0.0 {
+        return;
+    }
+    let scale = f64::max(
+        span.canvas_w as f64 / sw as f64,
+        span.canvas_h as f64 / sh as f64,
+    );
+    let ox = (sw as f64 * scale - span.canvas_w as f64) / 2.0;
+    let oy = (sh as f64 * scale - span.canvas_h as f64) / 2.0;
+    let px = src.as_raw();
+    for y in 0..h {
+        let cy = span.out_y as f64 + (y as f64 + 0.5) / h as f64 * span.out_h as f64;
+        let sy = ((cy + oy) / scale).clamp(0.0, (sh - 1) as f64);
+        let sy0 = sy.floor().clamp(0.0, (sh - 1) as f64) as u32;
+        let sy1 = (sy0 + 1).min(sh - 1);
+        let fy = (sy - sy0 as f64).clamp(0.0, 1.0);
+        for x in 0..w {
+            let cx = span.out_x as f64 + (x as f64 + 0.5) / w as f64 * span.out_w as f64;
+            let sx = ((cx + ox) / scale).clamp(0.0, (sw - 1) as f64);
+            let sx0 = sx.floor().clamp(0.0, (sw - 1) as f64) as u32;
+            let sx1 = (sx0 + 1).min(sw - 1);
+            let fx = (sx - sx0 as f64).clamp(0.0, 1.0);
+            let mut acc = [0f64; 3];
+            for (dy, wy) in [(sy0, 1.0 - fy), (sy1, fy)] {
+                for (dx, wx) in [(sx0, 1.0 - fx), (sx1, fx)] {
+                    let weight = wy * wx;
+                    if weight == 0.0 {
+                        continue;
+                    }
+                    let i = ((dy * sw + dx) * 4) as usize;
+                    acc[0] += px[i] as f64 * weight;
+                    acc[1] += px[i + 1] as f64 * weight;
+                    acc[2] += px[i + 2] as f64 * weight;
+                }
+            }
+            let o = ((y * w + x) * 4) as usize;
+            canvas[o] = acc[2].round().clamp(0.0, 255.0) as u8;
+            canvas[o + 1] = acc[1].round().clamp(0.0, 255.0) as u8;
+            canvas[o + 2] = acc[0].round().clamp(0.0, 255.0) as u8;
+            canvas[o + 3] = 255;
+        }
     }
 }
 

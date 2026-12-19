@@ -366,8 +366,18 @@ impl VideoGl {
             }
         }
 
-        // cover 裁切：源里取一块和窗口同比例的区域（不拉伸）；UV 折算成 0..1
-        let (sx, sy, sw, sh) = crate::cover_rect(vw as f32, vh as f32, self.w as f32, self.h as f32);
+        // cover 裁切：源里取一块和窗口同比例的区域（不拉伸）；UV 折算成 0..1。
+        // span 模式：先按整张虚拟画布 cover 取景，再裁出本输出负责的那块切片。
+        let (sx, sy, sw, sh) = if let Some(sv) = crate::current_span_view() {
+            let (fx, fy, fw, fh) = crate::cover_rect(vw as f32, vh as f32, sv.canvas_w, sv.canvas_h);
+            let x0 = fx + fw * (sv.out_x / sv.canvas_w).clamp(0.0, 1.0);
+            let x1 = fx + fw * ((sv.out_x + sv.out_w) / sv.canvas_w).clamp(0.0, 1.0);
+            let y0 = fy + fh * (sv.out_y / sv.canvas_h).clamp(0.0, 1.0);
+            let y1 = fy + fh * ((sv.out_y + sv.out_h) / sv.canvas_h).clamp(0.0, 1.0);
+            (x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
+        } else {
+            crate::cover_rect(vw as f32, vh as f32, self.w as f32, self.h as f32)
+        };
         let uv = [
             sx / vw as f32,
             sy / vh as f32,
