@@ -4,6 +4,12 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Changed — 多屏主屏切换
+
+* 输出变化导致主屏切换时，supervisor 只重启旧主屏与新主屏 worker（用于切换音频与全局指针归属），其余副屏 worker 保持运行，不再重启全部屏幕；新增单测覆盖选择逻辑。
+
 ## [1.1.7] - 2026-12-19
 
 ### Added — `we-ctl` 多屏支持

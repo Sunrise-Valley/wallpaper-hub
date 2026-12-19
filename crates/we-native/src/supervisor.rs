@@ -419,6 +419,26 @@ struct Supervisor {
     last_refresh: Instant,
 }
 
+/// 主屏切换时需要重建哪些正在运行的 worker。
+/// 只有旧主屏与新主屏的音频/全局指针归属发生变化；其余副屏 worker 已是
+/// `WE_OUTPUT_AUDIO=0` / `WE_POINTER_GLOBAL=0`，无需重启（保持壁纸不中断）。
+fn primary_switch_respawn(
+    old_primary: Option<&str>,
+    new_primary: Option<&str>,
+    running: &[String],
+) -> Vec<String> {
+    let Some(old_primary) = old_primary else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for name in [Some(old_primary), new_primary].into_iter().flatten() {
+        if running.iter().any(|r| r == name) && !out.iter().any(|x| x == name) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
 fn runtime_dir() -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -681,15 +701,20 @@ impl Supervisor {
         };
         if self.primary != new_primary {
             if self.primary.is_some() {
-                println!(
-                    "[多屏] 主屏切换：{:?} → {:?}（重建 workers 以切换音频/指针归属）",
-                    self.primary, new_primary
+                let running: Vec<String> = self.workers.keys().cloned().collect();
+                let affected = primary_switch_respawn(
+                    self.primary.as_deref(),
+                    new_primary.as_deref(),
+                    &running,
                 );
-                let old: Vec<String> = self.workers.keys().cloned().collect();
-                for n in old {
+                println!(
+                    "[多屏] 主屏切换：{:?} → {:?}（只重建旧/新主屏 worker {:?} 以切换音频/指针归属；其余 worker 保持运行）",
+                    self.primary, new_primary, affected
+                );
+                for n in affected {
                     self.kill_worker(&n, "主屏切换");
+                    self.last_spawn.remove(&n);
                 }
-                self.last_spawn.clear();
             }
             self.primary = new_primary;
         }
@@ -1201,6 +1226,37 @@ mod tests {
         assert_eq!(
             serve::parse_target(r#"{"cmd":"apply","outputs":"all"}"#),
             Target::All
+        );
+    }
+
+    #[test]
+    fn primary_switch_only_respawns_old_and_new_primary() {
+        let run = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            primary_switch_respawn(
+                Some("HDMI-A-1"),
+                Some("DP-1"),
+                &run(&["HDMI-A-1", "DP-1", "VGA-1"])
+            ),
+            vec!["HDMI-A-1".to_string(), "DP-1".to_string()]
+        );
+        // 旧主屏已拔掉（不在运行列表）⇒ 只重启新主屏
+        assert_eq!(
+            primary_switch_respawn(Some("HDMI-A-1"), Some("DP-1"), &run(&["DP-1", "VGA-1"])),
+            vec!["DP-1".to_string()]
+        );
+        // 新主屏尚未拉起、旧主屏还在 ⇒ 只重启旧主屏（新主屏随后在 step 4 拉起）
+        assert_eq!(
+            primary_switch_respawn(Some("HDMI-A-1"), Some("DP-1"), &run(&["HDMI-A-1"])),
+            vec!["HDMI-A-1".to_string()]
+        );
+        // 首次选定主屏（之前 None）不是切换 ⇒ 不动已存在的 worker
+        assert!(primary_switch_respawn(None, Some("HDMI-A-1"), &run(&["HDMI-A-1"]))
+            .is_empty());
+        // 相同只返回一次
+        assert_eq!(
+            primary_switch_respawn(Some("HDMI-A-1"), Some("HDMI-A-1"), &run(&["HDMI-A-1"])),
+            vec!["HDMI-A-1".to_string()]
         );
     }
 
