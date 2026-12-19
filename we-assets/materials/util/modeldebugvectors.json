@@ -1,0 +1,7 @@
+{
+	"passes": [{
+		"shader": "modeldebugvectors",
+		"depthwrite": "disabled",
+		"cullmode": "nocull"
+	}]
+}

@@ -2,6 +2,27 @@
 
 Wallpaper Hub is licensed under MIT (see `LICENSE`). This file records third-party source files and Rust crates included in, or linked into, the project. It is an inventory, not a legal opinion.
 
+## Bundled Wallpaper Engine official assets
+
+Directory: `we-assets/` (installed to `/usr/share/wallpaper-hub/we-assets/` in the
+Debian package and the equivalent `share/wallpaper-hub/we-assets` path in other
+prefixes).
+
+Contents: official Wallpaper Engine built-in assets moved from the user's downloaded
+`assets/` directory on 2026-12-19 — `shaders/`, `effects/`, `materials/`, `models/`,
+`particles/`, `fonts/`, `presets/`, `quickeffects/`, `scenes/`, `scripts/`, and
+`zcompat/`, approximately 94 MB. The upstream `datasets/` directory (ONNX AI datasets,
+about 322 MB) is not bundled because the renderer does not read it.
+
+Provenance and terms: these files are part of Wallpaper Engine and remain the
+property of Wallpaper Engine and its rights holders. They are **not** licensed under
+the project's MIT license and are bundled only so scenes that reference engine
+built-in shaders or models render without a separate asset directory. Wallpaper Hub
+is not affiliated with Valve or Wallpaper Engine. Font files under `we-assets/fonts/`
+carry their own license notices (for example `SIL Open Font License.txt`).
+Redistribution of this directory is subject to the rights holder's terms. See
+`we-assets/README.md` and `packaging/copyright`.
+
 ## Vendored source files
 
 ### waywallen protobuf definitions

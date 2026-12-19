@@ -1,0 +1,92 @@
+{
+	"camera" : 
+	{
+		"center" : "1.51776 -22.00780 0.00000",
+		"eye" : "1.51776 -22.00780 1.00000",
+		"up" : "0.00000 1.00000 0.00000"
+	},
+	"general" : 
+	{
+		"ambientcolor" : "0.30000 0.30000 0.30000",
+		"bloom" : false,
+		"bloomhdrfeather" : 0.1,
+		"bloomhdriterations" : 8,
+		"bloomhdrscatter" : 1.619,
+		"bloomhdrstrength" : 2.0,
+		"bloomhdrthreshold" : 1.0,
+		"bloomstrength" : 2.0,
+		"bloomthreshold" : 0.64999998,
+		"bloomtint" : "1.00000 1.00000 1.00000",
+		"camerafade" : true,
+		"cameraparallax" : false,
+		"cameraparallaxamount" : 0.5,
+		"cameraparallaxdelay" : 0.1,
+		"cameraparallaxmouseinfluence" : 0.0,
+		"camerapreview" : true,
+		"camerashake" : false,
+		"camerashakeamplitude" : 0.5,
+		"camerashakeroughness" : 1.0,
+		"camerashakespeed" : 3.0,
+		"clearcolor" : "0.70000 0.70000 0.70000",
+		"clearenabled" : true,
+		"farz" : 10000.0,
+		"fov" : 50.0,
+		"gravitydirection" : "0.00000 -1.00000 0.00000",
+		"gravitystrength" : 1.0,
+		"hdr" : false,
+		"nearz" : 0.0099999998,
+		"orthogonalprojection" : 
+		{
+			"height" : 683,
+			"width" : 1024
+		},
+		"perspectiveoverridefov" : 95.0,
+		"skylightcolor" : "0.30000 0.30000 0.30000",
+		"winddirection" : "0.70700 0.70700 0.00000",
+		"windenabled" : false,
+		"windstrength" : 1.0,
+		"zoom" : 1.0
+	},
+	"objects" : 
+	[
+		{
+			"disablepropagation" : false,
+			"effects" : 
+			[
+				{
+					"file" : "effects/depthshimmer/effect.json",
+					"id" : 23,
+					"name" : "",
+					"passes" : 
+					[
+						{
+							"constantshadervalues" : 
+							{
+								"brightness" : 1,
+								"color" : "1 0.8549019607843137 0.5137254901960784",
+								"delay" : 2.0,
+								"depthend" : 0.04,
+								"depthstart" : 1.0,
+								"fadebottom" : 0.0,
+								"fadesides" : 0,
+								"fadetop" : 0.81,
+								"granularity" : 1.0,
+								"speed" : 0.3,
+								"width" : 0.1
+							},
+							"id" : 24,
+							"textures" : [ null, "14422575706_f2ea612256_b_depth" ]
+						}
+					],
+					"visible" : true
+				}
+			],
+			"id" : 20,
+			"image" : "models/14422575706_f2ea612256_b.json",
+			"name" : "14422575706_f2ea612256_b",
+			"origin" : "512.00000 341.50000 0.00000",
+			"size" : "1024.00000 683.00000"
+		}
+	],
+	"version" : 0
+}

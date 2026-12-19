@@ -1,0 +1,12 @@
+{
+	"passes": [{
+		"shader": "volumetricsdirectional",
+		"depthwrite": "disabled",
+		"depthtest": "disabled",
+		"cullmode": "nocull",
+		"blending": "additive",
+		"combos": {
+			"LIGHTING": 1
+		}
+	}]
+}

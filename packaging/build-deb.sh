@@ -45,6 +45,12 @@ for tool in cargo dpkg-deb dpkg-shlibdeps strip; do
   command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 1; }
 done
 
+ASSETS_SRC="$ROOT/we-assets"
+[[ -d "$ASSETS_SRC/shaders" ]] || {
+  echo "missing bundled Wallpaper Engine assets: $ASSETS_SRC/shaders" >&2
+  exit 1
+}
+
 # ---------------------------------------------------------------- build ----
 if [[ $BUILD == 1 ]]; then
   # --offline keeps the build hermetic when the registry cache is warm; fall back
@@ -80,6 +86,7 @@ mkdir -p \
   "$STAGE/usr/share/metainfo" \
   "$STAGE/usr/share/icons/hicolor/scalable/apps" \
   "$STAGE/usr/share/man/man1" \
+  "$STAGE/usr/share/wallpaper-hub" \
   "$STAGE/usr/share/doc/$PKG"
 
 # Binaries: copy then strip so the debug/symbol payload of the UI (≈50 MB
@@ -110,6 +117,14 @@ install -m 0644 crates/wallpaper-hub/resources/app.metainfo.xml \
   "$STAGE/usr/share/metainfo/io.github.sunrise_valley.wallpaper_hub.metainfo.xml"
 install -m 0644 crates/wallpaper-hub/resources/icons/hicolor/scalable/apps/icon.svg \
   "$STAGE/usr/share/icons/hicolor/scalable/apps/io.github.sunrise_valley.wallpaper_hub.svg"
+
+# Bundled official Wallpaper Engine built-in assets (shaders/models/effects/...).
+# Installed at /usr/share/wallpaper-hub/we-assets; the renderer discovers them
+# automatically relative to /usr/bin/we-native.
+log "installing bundled we-assets ($(du -sh "$ASSETS_SRC" | cut -f1))"
+install -d "$STAGE/usr/share/wallpaper-hub/we-assets"
+cp -a "$ASSETS_SRC/." "$STAGE/usr/share/wallpaper-hub/we-assets/"
+chmod -R u+rwX,go+rX,go-w "$STAGE/usr/share/wallpaper-hub/we-assets"
 
 # AppStream is what software centers read. Validate when the tool is available;
 # do not make the build depend on it (release rootfs images may not ship it).

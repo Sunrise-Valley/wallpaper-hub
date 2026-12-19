@@ -1,0 +1,8 @@
+{
+	"passes": [{
+		"shader": "editor/lightclusters",
+		"depthtest": "disabled",
+		"depthwrite": "disabled",
+		"blending": "translucent"
+	}]
+}

@@ -2,7 +2,9 @@
 target/
 **/target/
 
-# Wallpaper Engine assets must never be committed (see README "Legal")
+# Workshop/extracted wallpaper content is normally not committed.
+# (Official built-in engine assets under we-assets/ are intentionally bundled;
+#  see we-assets/README.md and THIRD_PARTY_NOTICES.md.)
 *.pkg
 *.tex
 *.mdl
@@ -42,3 +44,9 @@ __pycache__/
 .env
 *.local
 dist/
+
+# Bundled official Wallpaper Engine built-in assets (intentionally tracked)
+!we-assets/**
+!we-assets/**/*
+# Large upstream AI datasets are excluded from git/package (renderer does not read them)
+we-assets/datasets/

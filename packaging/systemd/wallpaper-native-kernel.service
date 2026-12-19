@@ -14,8 +14,10 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-# Optional per-user environment. Typical use: WE_ASSETS_DIR=/path/to/we/assets
-# for scenes that reference built-in shaders/models. The file may be absent.
+# Optional per-user environment overrides (development/debug). Built-in
+# Wallpaper Engine assets are bundled at /usr/share/wallpaper-hub/we-assets and
+# found automatically; WE_ASSETS_DIR is honored only if it points to an
+# existing directory. The file may be absent.
 EnvironmentFile=-%h/.config/wallpaper-hub/kernel.env
 # %t is the runtime dir ($XDG_RUNTIME_DIR); the socket is how the UI finds the kernel.
 ExecStart=/usr/bin/we-native --serve %t/we-native.sock

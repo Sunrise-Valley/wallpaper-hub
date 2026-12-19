@@ -1,0 +1,9 @@
+{
+	"passes": [{
+		"shader": "ssao",
+		"depthwrite": "disabled",
+		"depthtest": "disabled",
+		"blending": "normal",
+		"cullmode": "nocull"
+	}]
+}

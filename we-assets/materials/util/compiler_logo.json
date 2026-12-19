@@ -1,0 +1,12 @@
+{
+	"passes": [{
+		"shader": "logo_sdf",
+		"cullmode" : "nocull",
+		"depthtest": "disabled",
+		"depthwrite": "disabled",
+		"blending": "translucent",
+		"constantshadervalues": {
+			"backgroundcolor": "0 0 0 0"
+		}
+	}]
+}

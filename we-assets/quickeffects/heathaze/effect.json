@@ -1,0 +1,35 @@
+{
+	"version" : 1,
+	"replacementkey" : "qfxheathaze",
+	"name" : "ui_browse_quickeffect_heathaze_title",
+	"group" : "animate",
+	"passes" :
+	[
+		{
+			"material" : "materials/quickeffects/heathaze.json"
+		}
+	],
+	"dependencies" :
+	[
+		"materials/quickeffects/heathaze.json",
+		"shaders/quickeffects/heathaze.frag",
+		"shaders/quickeffects/heathaze.vert"
+	],
+	"gizmos" :
+	[
+		{
+			"type" : "EffectPerspectiveUV",
+			"condition" :
+			{
+				"PERSPECTIVE" : 1
+			},
+			"vars" :
+			{
+				"p0" : "point0",
+				"p1" : "point1",
+				"p2" : "point2",
+				"p3" : "point3"
+			}
+		}
+	]
+}

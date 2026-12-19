@@ -73,6 +73,12 @@ populated: `we-scene`, `we-scene-render` and `we-native` need only crates.io pac
 `[patch]` pointing at a local checkout). On a cold machine the first build needs network
 access for that git dependency.
 
+Built-in Wallpaper Engine assets live in `we-assets/` at the repository root. Running
+from a source checkout finds them automatically; packaged builds install them to
+`<prefix>/share/wallpaper-hub/we-assets` (for example `/usr/share/wallpaper-hub/we-assets`).
+`WE_ASSETS_DIR` remains an optional override for development/testing and is ignored when
+the path does not exist.
+
 The crates are independent (each has its own `Cargo.lock`), so build them one at a time as
 shown above; there is no workspace-level `Cargo.toml` that would unify them.
 

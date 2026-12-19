@@ -1,0 +1,11 @@
+{
+	"bleedtransparentcolors" : true,
+	"clampuvs" : true,
+	"cropandresize" : true,
+	"cropresizeheight" : null,
+	"cropresizewidth" : null,
+	"format" : "r8",
+	"halfmip" : true,
+	"nomip" : true,
+	"nonpoweroftwo" : true
+}

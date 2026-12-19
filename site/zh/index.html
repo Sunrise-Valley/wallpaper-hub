@@ -71,7 +71,7 @@
         "name": "需要安装 Wallpaper Engine 或 Steam 吗？",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "播放不需要：Wallpaper Hub 直接读取 scene.pkg 工程。可选的工坊下载使用你自己的 Steam 账号获取你有权访问的内容，不修改订阅或账号状态；部分场景会引用引擎内置资产，项目不打包这些资产，可用 WE_ASSETS_DIR 指向你有权使用的目录。请遵守 Valve 的 Steam 订阅协议和 Wallpaper Engine 的条款。"
+          "text": "播放不需要：Wallpaper Hub 直接读取 scene.pkg 工程。可选的工坊下载使用你自己的 Steam 账号获取你有权访问的内容，不修改订阅或账号状态；Wallpaper Engine 官方内置资产已随应用打包，引用引擎 shader/model 的场景无需额外配置即可渲染（这些资产版权归原权利人，不适用 MIT 许可）。请遵守 Valve 的 Steam 订阅协议和 Wallpaper Engine 的条款。"
         }
       },
       {
@@ -395,7 +395,7 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
         <div class="faq">
           <details>
             <summary>需要安装 Wallpaper Engine 或 Steam 吗？</summary>
-            <p>播放不需要：Wallpaper Hub 直接读取 <code>scene.pkg</code> 工程。可选的工坊下载使用你自己的 Steam 账号获取你有权访问的内容，不修改订阅或账号状态；部分场景会引用引擎内置资产，项目不打包这些资产，可用 <code>WE_ASSETS_DIR</code> 指向你有权使用的目录。请遵守 Valve 的 Steam 订阅协议和 Wallpaper Engine 的条款。</p>
+            <p>播放不需要：Wallpaper Hub 直接读取 <code>scene.pkg</code> 工程。可选的工坊下载使用你自己的 Steam 账号获取你有权访问的内容，不修改订阅或账号状态；Wallpaper Engine 官方内置资产已随应用打包，引用引擎 shader/model 的场景无需额外配置即可渲染（这些资产版权归原权利人，不适用 MIT 许可）。请遵守 Valve 的 Steam 订阅协议和 Wallpaper Engine 的条款。</p>
           </details>
           <details>
             <summary>支持哪些壁纸类型？</summary>

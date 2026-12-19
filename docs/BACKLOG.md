@@ -7,6 +7,8 @@
 - 壁纸默认库改为 `~/Pictures/Wallpapers`；旧 `~/Templates` 作为次级根；设置页显示实际
   路径并带「打开壁纸目录」。
 - 应用数据统一走 `XDG_DATA_HOME`，旧数据自动复制；内核与界面规则一致。
+- 官方内置资产移入 `we-assets/` 并随 `.deb` 安装到 `/usr/share/wallpaper-hub/we-assets/`，
+  渲染器自动查找，不再需要 `WE_ASSETS_DIR`；版权/许可说明见 `we-assets/README.md`。
 - 应用 ID 改为 `io.github.sunrise_valley.wallpaper_hub`（Flathub `io.github.*` 映射规则：
   `sunrise_valley`→`sunrise-valley`、`wallpaper_hub`→`wallpaper-hub`，与 GitHub 仓库
   `Sunrise-Valley/wallpaper-hub` 对齐），旧 cosmic 配置自动迁移。

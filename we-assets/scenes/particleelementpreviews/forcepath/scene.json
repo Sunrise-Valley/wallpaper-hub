@@ -1,0 +1,121 @@
+{
+	"camera" : 
+	{
+		"center" : "0 0 -1",
+		"eye" : "0 0 0",
+		"up" : "0 1 0"
+	},
+	"general" : 
+	{
+		"ambientcolor" : "0.3 0.3 0.3",
+		"bloom" : false,
+		"bloomhdrfeather" : 0.1,
+		"bloomhdriterations" : 8,
+		"bloomhdrscatter" : 1.619,
+		"bloomhdrstrength" : 2.0,
+		"bloomhdrthreshold" : 1.0,
+		"bloomstrength" : 2.0,
+		"bloomthreshold" : 0.64999998,
+		"bloomtint" : "1 1 1",
+		"camerafade" : true,
+		"cameraparallax" : false,
+		"cameraparallaxamount" : 0.5,
+		"cameraparallaxdelay" : 0.1,
+		"cameraparallaxmouseinfluence" : 0.0,
+		"camerapreview" : true,
+		"camerashake" : false,
+		"camerashakeamplitude" : 0.5,
+		"camerashakeroughness" : 1.0,
+		"camerashakespeed" : 3.0,
+		"clearcolor" : "0.7 0.7 0.7",
+		"clearenabled" : true,
+		"farz" : 10000.0,
+		"fov" : 50.0,
+		"gravitydirection" : "0 -1 0",
+		"gravitystrength" : 1.0,
+		"hdr" : false,
+		"nearz" : 0.0099999998,
+		"orthogonalprojection" : 
+		{
+			"height" : 256,
+			"width" : 256
+		},
+		"perspectiveoverridefov" : 95.0,
+		"skylightcolor" : "0.3 0.3 0.3",
+		"winddirection" : "0.707 0.707 0",
+		"windenabled" : false,
+		"windstrength" : 1.0,
+		"zoom" : 1.0
+	},
+	"objects" : 
+	[
+		{
+			"angles" : "0 0 0",
+			"dependencies" : 
+			[
+				{
+					"id" : 27,
+					"index" : 0,
+					"type" : "path"
+				}
+			],
+			"disablepropagation" : false,
+			"id" : 18,
+			"instanceoverride" : 
+			{
+				"count" : 2.0,
+				"id" : 19,
+				"size" : 0.49000001
+			},
+			"name" : "new_particle_system",
+			"origin" : "128 128 0",
+			"parallaxDepth" : "1 1",
+			"particle" : "particles/new_particle_system.json",
+			"scale" : "1 1 1",
+			"solid" : true
+		},
+		{
+			"angles" : "0 0 0",
+			"disablepropagation" : false,
+			"id" : 27,
+			"name" : "Path",
+			"origin" : "128 128 0",
+			"parallaxDepth" : "1 1",
+			"path" : 
+			{
+				"closed" : false,
+				"points" : 
+				[
+					{
+						"id" : 1,
+						"mode" : 0,
+						"position" : "-94.0224 98.395554 0"
+					},
+					{
+						"id" : 2,
+						"incoming" : "0.732972 41.332474 0",
+						"mode" : 1,
+						"outgoing" : "-0.732972 -41.332474 0",
+						"position" : "93.732788 41.5448 0"
+					},
+					{
+						"id" : 3,
+						"incoming" : "1.234397 42.058289 0",
+						"mode" : 1,
+						"outgoing" : "-1.234397 -42.058289 0",
+						"position" : "-97.302292 -47.448517 0"
+					},
+					{
+						"id" : 4,
+						"mode" : 0,
+						"position" : "96.864944 -101.675392 0"
+					}
+				]
+			},
+			"pathquality" : 1,
+			"scale" : "1 1 1",
+			"solid" : false
+		}
+	],
+	"version" : 0
+}

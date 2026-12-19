@@ -1,0 +1,17 @@
+{
+	"variants" :
+	[
+		{
+			"objects" :
+			[
+				{
+					"angles" : "0.000 0.000 0.000",
+					"name" : "Snow perspective",
+					"origin" : "0.000 0.000 0.000",
+					"particle" : "particles/quickeffects/snowperspectivefalling.json",
+					"scale" : "1.000 1.000 1.000"
+				}
+			]
+		}
+	]
+}

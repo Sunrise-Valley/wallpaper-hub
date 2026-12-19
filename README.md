@@ -129,10 +129,10 @@ systemctl --user enable --now wallpaper-hub.service
 - 多显示器：支持「复制到所有屏幕」默认行为与逐屏独立壁纸（`status.screens` /
   控制面 `outputs` 目标），每块输出独立渲染、独立配速和遮挡休眠；跨屏拼接（span）、
   逐屏独立属性覆盖尚未实现；场景/视频声音只由主屏输出播放。
-- 部分场景会引用引擎内置 shader / model。项目不打包这些资产，也不会自动读取某个
-  安装目录；需要时用 `WE_ASSETS_DIR` 指向你有权使用的目录。通过 systemd 服务运行时，
-  把 `WE_ASSETS_DIR=...` 写进 `~/.config/wallpaper-hub/kernel.env`（unit 会读取这个
-  可选文件）；从终端直接运行 `we-native` 时 export 即可。
+- 部分场景会引用引擎内置 shader / model：官方内置资产已随仓库 `we-assets/` 提供，
+  安装包会装到 `/usr/share/wallpaper-hub/we-assets/`，渲染器按可执行文件前缀自动查找，
+  **无需再配置 `WE_ASSETS_DIR`**（该环境变量仅作为开发/调试覆盖，指向不存在的目录时
+  会被忽略）。场景包内自带的 shader/model 始终优先。
 - 工坊场景通常已把引用到的其它作品素材打包在 `scene.pkg` 内；如果确实缺少，
   下载页和属性页会给出被引用作品的下载入口，由你决定是否下载；不会自动下载，
   也不会订阅这些作品。
@@ -142,9 +142,13 @@ systemctl --user enable --now wallpaper-hub.service
 
 ## 法律
 
-本仓库不含 Steam/WE 的资产、shader 或代码；Wallpaper Engine 是其所有者商标，本项目与
-Valve / Wallpaper Engine 无关联。壁纸由你自行提供，请只使用你有权使用的内容；场景格式
-知识来自公开数据文件与独立验证。
+本项目源码采用 MIT 许可。仓库的 `we-assets/` 目录（并随安装包安装到
+`/usr/share/wallpaper-hub/we-assets/`）包含从 Wallpaper Engine 官方下载的内置资产
+（shader、effects、materials、models、fonts 等，不含上游的 `datasets/` AI 数据集），仅供兼容渲染引用内置
+shader/model 的场景壁纸使用；这些资产版权归 Wallpaper Engine 及其权利人所有，**不适用
+MIT 许可**，详见 `we-assets/README.md` 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+Wallpaper Engine 是其所有者商标，本项目与 Valve / Wallpaper Engine 无关联。壁纸由你
+自行提供，请只使用你有权使用的内容；场景格式知识来自公开数据文件与独立验证。
 
 可选的工坊下载使用你自己的 Steam 账号，需遵守 Valve 的 Steam 订阅协议和 Wallpaper
 Engine 的条款；本项目不修改订阅/账号状态，也不提供绕过 Steam 认证或 DRM 的功能。

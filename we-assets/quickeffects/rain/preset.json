@@ -1,0 +1,17 @@
+{
+	"variants" :
+	[
+		{
+			"objects" :
+			[
+				{
+					"angles" : "0.000 0.000 0.000",
+					"name" : "Rain perspective",
+					"origin" : "0.000 0.000 0.000",
+					"particle" : "particles/quickeffects/rainperspective.json",
+					"scale" : "1.000 1.000 1.000"
+				}
+			]
+		}
+	]
+}

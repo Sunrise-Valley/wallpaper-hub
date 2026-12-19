@@ -1,0 +1,10 @@
+{
+	"passes": [{
+		"shader": "volumetricscombine",
+		"depthwrite": "disabled",
+		"depthtest": "disabled",
+		"blending": "translucent",
+		"cullmode" : "nocull",
+		"textures": ["_rt_volumetricsLightBuffer", "_rt_volumetricsBack"]
+	}]
+}

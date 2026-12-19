@@ -446,7 +446,7 @@ pub fn load_shader(
     ext: &str,
 ) -> Result<String, String> {
     let raw = lookup(&format!("{name}.{ext}"), pkg, pkg_bytes, assets)
-        .ok_or_else(|| format!("找不到 shader {name}.{ext}（包内和 WE assets 都没有）"))?;
+        .ok_or_else(|| format!("找不到 shader {name}.{ext}（包内和内置/外部 assets 都没有）"))?;
     let expanded = resolve_includes(&raw, pkg, pkg_bytes, assets, 0);
     // 作者源码里会出现**多一个 `#endif`**（HLSL 编译器忽略，GL 预处理器报
     // `#endif without #if` ⇒ 整个阶段编译失败）。展开 include 之后统一容错。

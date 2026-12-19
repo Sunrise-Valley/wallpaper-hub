@@ -19,6 +19,11 @@ is added when the three files are collected for a release.
 - `/usr/bin/we-ctl` — control-plane CLI (Python 3).
 - `/usr/lib/systemd/user/wallpaper-hub.service` and
   `wallpaper-native-kernel.service`.
+- `/usr/share/wallpaper-hub/we-assets/` — bundled official Wallpaper Engine built-in
+  assets (shaders, effects, materials, models, fonts; upstream datasets excluded) so scenes that
+  reference engine shaders/models work out of the box. These files are proprietary to
+  Wallpaper Engine and are not MIT-licensed; see `we-assets/README.md` and
+  `THIRD_PARTY_NOTICES.md`.
 - desktop entry, AppStream metadata (`/usr/share/metainfo/`), hicolor icon,
   manual pages under `/usr/share/man/man1/`, and
   README/CHANGELOG/ARCHITECTURE/COMPATIBILITY/SECURITY and

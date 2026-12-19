@@ -79,8 +79,10 @@ Colon-separated wallpaper library roots. Overrides the state file written by the
 UI.
 .TP
 .B WE_ASSETS_DIR
-Optional external asset directory for scenes that reference built-in shaders or
-models.
+Optional override for the built-in Wallpaper Engine asset directory used by
+scenes that reference engine shaders or models. Bundled assets at
+/usr/share/wallpaper-hub/we-assets are used automatically; a non-existent
+override path is ignored.
 .TP
 .B XDG_RUNTIME_DIR
 Location of the control socket.

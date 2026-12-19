@@ -69,3 +69,14 @@ Copyright: 2026 Sunrise-Valley
 License: MIT
 Comment: Original artwork. The UI screenshot uses synthetic gradient wallpapers;
  no workshop or Wallpaper Engine assets are included.
+
+Files: we-assets/*
+Copyright: Wallpaper Engine and its rights holders
+License: proprietary-wallpaper-engine-assets
+Comment: Official Wallpaper Engine built-in assets (shaders, effects, materials,
+ models, fonts, etc.; upstream datasets excluded) bundled for compatibility with scene wallpapers
+ that reference engine shaders/models. These files are NOT covered by the MIT
+ license of this project; all rights remain with their original owners. Font
+ subdirectories keep their original license texts (e.g. SIL Open Font License).
+ Installed at /usr/share/wallpaper-hub/we-assets/. See THIRD_PARTY_NOTICES.md
+ and we-assets/README.md.

@@ -1,0 +1,11 @@
+{
+	"passes": [{
+		"shader": "flat",
+		"combos": {
+			"vertexcolor": 1
+		},
+		"blending": "translucent",
+		"depthtest": "enabled",
+		"depthwrite": "disabled"
+	}]
+}

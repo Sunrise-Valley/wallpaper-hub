@@ -1,0 +1,20 @@
+{
+	"passes": [{
+		"shader": "quickeffects/reactivefog",
+		"constantshadervalues": {
+			"brightness": 1.5,
+			"opacity": 0.7,
+			"feather": 0.5,
+			"extinction": 0.06,
+			"fogrelief": 0.15,
+			"fogfarheight": 5,
+			"fogmaxheight": { "user": "reactivefogheight", "value": 50 },
+			"fogcolor": { "user": "reactivefogcolor", "value": "1 1 1" }
+		},
+		"blending": "translucent",
+		"cullmode": "normal",
+		"depthtest": "disabled",
+		"depthwrite": "disabled",
+		"textures": [ null, "quickeffects/background_depth", "quickeffects/fog_relief" ]
+	}]
+}

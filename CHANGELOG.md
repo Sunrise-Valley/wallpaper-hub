@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+### Added — 官方内置资产随包
+
+* 用户下载的 Wallpaper Engine 官方内置 `assets/`（shaders / effects / materials /
+  models / fonts 等，约 94 MB；上游 `datasets/` ONNX 数据集未包含）已移入仓库
+  `we-assets/`，打包时安装到
+  `/usr/share/wallpaper-hub/we-assets/`。渲染器自动按可执行文件前缀/源码树查找，
+  无需配置 `WE_ASSETS_DIR`；仅当 `WE_ASSETS_DIR` 指向存在的目录时才作为覆盖，
+  不存在的旧路径会被忽略。版权与许可归属见 `we-assets/README.md` 和
+  `THIRD_PARTY_NOTICES.md`（不属项目 MIT 许可）。
+
 ### Added — 多显示器支持
 
 * 内核改为多屏 supervisor + 每块输出一个单输出 worker：每块屏幕独立渲染

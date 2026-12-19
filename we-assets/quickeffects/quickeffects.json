@@ -1,0 +1,1495 @@
+{
+	"template" : "assets/scenes/qfx",
+	"output" : "projects/myquickeffects",
+	"generate" :
+	{
+		"backgrounddepth" :
+		{
+			"type" : "depthmap",
+			"source" : "materials/quickeffects/background",
+			"destination" : "materials/quickeffects/background_depth",
+			"options" :
+			{
+				"blursize" : 0,
+				"outlinecompensationpercent" : 2,
+				"autocontrast" : true,
+				"invertdepth" : false,
+				"quality" : 0
+			}
+		},
+		"fogrelief" :
+		{
+			"type" : "fogground",
+			"source" : "materials/quickeffects/background",
+			"destination" : "materials/quickeffects/fog_relief"
+		},
+		"watermask" :
+		{
+			"type" : "segmentationmask",
+			"classes" : [ 21, 26, 60, 109, 128 ],
+			"source" : "materials/quickeffects/background",
+			"destination" : "materials/quickeffects/water_mask",
+			"regenerateonenable" : true,
+			"options" :
+			{
+				"featherfraction" : 0.05,
+				"topstrength" : 0.5
+			}
+		},
+		"cloudsky" :
+		{
+			"type" : "seamlesstexture",
+			"classes" : [ 2 ],
+			"source" : "materials/quickeffects/background",
+			"destination" : "materials/quickeffects/skymask",
+			"texture" : "materials/quickeffects/skytexture",
+			"bounds" : "materials/quickeffects/skytexture_bounds",
+			"regenerateonenable" : true,
+			"options" :
+			{
+				"inpainterosionfraction" : 0.05
+			}
+		}
+	},
+	"effects" :
+	[
+		{
+			"id" : "depthparallax",
+			"text" : "ui_browse_quickeffect_depthparallax_title",
+			"icon" : "fa-bring-forward",
+			"order" : 0,
+			"animated" : false,
+
+			"assets" :
+			{
+				"shared" :
+				[
+					"materials/quickeffects/background_depth.tex-json"
+				]
+			},
+
+			"generate" : [ "backgrounddepth" ],
+
+			"general" :
+			{
+				"cameraparallax" : true
+			},
+
+			"baselayer" :
+			{
+				"parallaxDepth" : "0.00000 0.00000",
+				"effects" :
+				[
+					{
+						"file" : "effects/depthparallax/effect.json",
+						"name" : "",
+						"visible" : true,
+						"passes" :
+						[
+							{
+								"constantshadervalues" :
+								{
+									"center" : 0.5,
+									"scale" : "1 1",
+									"sens" : 1,
+									"zoom" : 1
+								},
+								"textures" :
+								[
+									null,
+									"quickeffects/background_depth"
+								]
+							}
+						]
+					}
+				]
+			},
+
+			"properties" :
+			[
+				{
+					"key" : "parallaxstrength",
+					"bind" : "general.cameraparallaxmouseinfluence",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_depthparallax_strength",
+						"value" : 0.5,
+						"min" : -1,
+						"max" : 1,
+						"step" : 0.05,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 0,
+						"order" : 101
+					}
+				},
+				{
+					"key" : "parallaxperspective",
+					"bind" : "baselayer.effect.passes[0].constantshadervalues.sens",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_depthparallax_perspective",
+						"value" : 1,
+						"min" : -1,
+						"max" : 1,
+						"step" : 0.05,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 0,
+						"order" : 102
+					}
+				},
+				{
+					"key" : "parallaxzoom",
+					"bind" : "baselayer.effect.passes[0].constantshadervalues.zoom",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_depthparallax_zoom",
+						"value" : 1,
+						"min" : 0.5,
+						"max" : 1.5,
+						"step" : 0.05,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 0,
+						"order" : 103
+					}
+				}
+			]
+		},
+
+		{
+			"id" : "depthshimmer",
+			"hidden" : true,
+			"text" : "ui_editor_effect_depth_shimmer_title",
+			"icon" : "fa-wave-sine",
+			"order" : 100,
+			"renderorder" : -100,
+			"animated" : true,
+
+			"assets" :
+			{
+				"shared" :
+				[
+					"materials/quickeffects/background_depth.tex-json"
+				]
+			},
+
+			"generate" : [ "backgrounddepth" ],
+
+			"baselayer" :
+			{
+				"effects" :
+				[
+					{
+						"file" : "effects/depthshimmer/effect.json",
+						"name" : "",
+						"visible" : true,
+						"passes" :
+						[
+							{
+								"constantshadervalues" :
+								{
+									"brightness" : 1.0,
+									"color" :
+									{
+										"user" : "depthshimmercolor",
+										"value" : "1.00000 1.00000 1.00000"
+									},
+									"delay" : 2,
+									"depthend" : 0.15,
+									"depthstart" : 1.0,
+									"fadebottom" : 0.0,
+									"fadesides" : 0.0,
+									"fadetop" : 1,
+									"granularity" : 1.0,
+									"speed" :
+									{
+										"user" : "depthshimmerspeed",
+										"value" : 0.30000001
+									},
+									"width" :
+									{
+										"user" : "depthshimmerwidth",
+										"value" : 0.1
+									}
+								},
+								"textures" :
+								[
+									null,
+									"quickeffects/background_depth"
+								]
+							}
+						]
+					}
+				]
+			},
+
+			"properties" :
+			[
+				{
+					"key" : "depthshimmercolor",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "color",
+						"text" : "ui_browse_quickeffect_depthshimmer_color",
+						"value" : "1.00000 1.00000 1.00000",
+						"index" : 0,
+						"order" : 201
+					}
+				},
+				{
+					"key" : "depthshimmerwidth",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_depthshimmer_width",
+						"value" : 0.1,
+						"min" : 0,
+						"max" : 0.3,
+						"step" : 0.01,
+						"precision" : 3,
+						"fraction" : true,
+						"index" : 1,
+						"order" : 202
+					}
+				},
+				{
+					"key" : "depthshimmerspeed",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_depthshimmer_speed",
+						"value" : 0.3,
+						"min" : -1,
+						"max" : 1,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 2,
+						"order" : 203
+					}
+				}
+			]
+		},
+
+		{
+			"id" : "heathaze",
+			"text" : "ui_browse_quickeffect_heathaze_title",
+			"icon" : "fa-sun-haze",
+			"order" : 150,
+			"renderorder" : -50,
+			"animated" : true,
+
+			"assets" :
+			{
+				"shared" :
+				[
+					"materials/quickeffects/background_depth.tex-json",
+					"materials/quickeffects/waterripplenormal.png",
+					"materials/quickeffects/waterripplenormal.tex-json"
+				]
+			},
+
+			"generate" : [ "backgrounddepth" ],
+
+			"baselayer" :
+			{
+				"effects" :
+				[
+					{
+						"file" : "quickeffects/heathaze/effect.json",
+						"name" : "",
+						"visible" : true,
+						"passes" :
+						[
+							{
+								"textures" : [ null, "quickeffects/background_depth" ]
+							}
+						]
+					}
+				]
+			},
+
+			"properties" :
+			[
+				{
+					"key" : "heathazedepthstart",
+					"bind" : "baselayer.effect.passes[0].constantshadervalues.depthstart",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_editor_properties_depth_start",
+						"value" : 0.7,
+						"min" : 0,
+						"max" : 1,
+						"step" : 0.01,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 0,
+						"order" : 251
+					}
+				},
+				{
+					"key" : "heathazedepthend",
+					"bind" : "baselayer.effect.passes[0].constantshadervalues.depthend",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_editor_properties_depth_end",
+						"value" : 1,
+						"min" : 0,
+						"max" : 1,
+						"step" : 0.01,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 1,
+						"order" : 252
+					}
+				},
+				{
+					"key" : "heathazeripplestrength",
+					"bind" : "baselayer.effect.passes[0].constantshadervalues.ripplestrength",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_heathaze_strength",
+						"value" : 0.07,
+						"min" : 0.01,
+						"max" : 0.2,
+						"step" : 0.01,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 2,
+						"order" : 253
+					}
+				},
+				{
+					"key" : "heathazeripplescale",
+					"bind" : "baselayer.effect.passes[0].constantshadervalues.scale",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_heathaze_scale",
+						"value" : 0.2,
+						"min" : 0.01,
+						"max" : 0.4,
+						"step" : 0.01,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 3,
+						"order" : 254
+					}
+				},
+				{
+					"key" : "heathazeanimationspeed",
+					"bind" : "baselayer.effect.passes[0].constantshadervalues.speedmultiplier",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_heathaze_speed",
+						"value" : 1,
+						"min" : 0,
+						"max" : 1,
+						"step" : 0.01,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 4,
+						"order" : 255
+					}
+				}
+			]
+		},
+
+		{
+			"id" : "waterripple",
+			"text" : "ui_editor_effect_water_ripple_title",
+			"icon" : "fa-wave",
+			"order" : 175,
+			"renderorder" : -75,
+			"animated" : true,
+
+			"assets" :
+			{
+				"shared" :
+				[
+					"materials/quickeffects/water_mask.tex-json",
+					"materials/quickeffects/waterripplenormal.png",
+					"materials/quickeffects/waterripplenormal.tex-json"
+				]
+			},
+
+			"generate" : [ "watermask" ],
+
+			"baselayer" :
+			{
+				"effects" :
+				[
+					{
+						"file" : "quickeffects/waterripple/effect.json",
+						"name" : "",
+						"visible" : true,
+						"passes" :
+						[
+							{
+								"textures" : [ null, "quickeffects/water_mask" ]
+							}
+						]
+					}
+				]
+			},
+
+			"properties" :
+			[
+				{
+					"key" : "waterripplestrength",
+					"bind" : "baselayer.effect.passes[0].constantshadervalues.ripplestrength",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_editor_properties_ripple_strength",
+						"value" : 0.05,
+						"min" : 0.01,
+						"max" : 0.1,
+						"step" : 0.01,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 0,
+						"order" : 276
+					}
+				},
+				{
+					"key" : "waterripplespeed",
+					"bind" : "baselayer.effect.passes[0].constantshadervalues.speedmultiplier",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_editor_properties_ripple_speed",
+						"value" : 1,
+						"min" : 0,
+						"max" : 2,
+						"step" : 0.01,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 1,
+						"order" : 277
+					}
+				}
+			]
+		},
+
+		{
+			"id" : "cloudmotion",
+			"text" : "ui_editor_effect_cloudmotion_title",
+			"icon" : "fa-cloud",
+			"order" : 185,
+			"animated" : true,
+
+			"assets" :
+			{
+				"cloudmotion" :
+				[
+					"models/quickeffects/skytexture.json",
+					"materials/quickeffects/skytexture.json",
+					"materials/quickeffects/skytexture.tex-json",
+					"materials/quickeffects/skymask.tex-json"
+				]
+			},
+
+			"generate" : [ "cloudsky" ],
+			"layer" :
+			{
+				"file" : "quickeffects/cloudmotion/layer.json",
+				"effects" :
+				[
+					{
+						"file" : "effects/scroll/effect.json",
+						"name" : "",
+						"visible" : true,
+						"passes" :
+						[
+							{
+								"constantshadervalues" : { "speedy" : 0 }
+							}
+						]
+					},
+					{
+						"file" : "effects/waterripple/effect.json",
+						"name" : "",
+						"visible" : true,
+						"passes" :
+						[
+							{
+								"constantshadervalues" :
+								{
+									"animationspeed" : 0.1,
+									"ratio" : 1.5,
+									"scale" : 0.6,
+									"scrolldirection" : -1.5645464,
+									"scrollspeed" : 0
+								},
+								"textures" : [ null, null, "effects/waterripplenormal" ]
+							}
+						]
+					}
+				]
+			},
+			"layertexture" : "baselayer.effect.passes[0].textures[1]",
+			"firstbaseeffect" : true,
+			"baselayer" :
+			{
+				"effects" :
+				[
+					{
+						"file" : "effects/blend/effect.json",
+						"name" : "",
+						"visible" : true,
+						"passes" :
+						[
+							{
+								"combos" : { "BLENDMODE" : 0, "TRANSFORMUV" : 1, "OPACITYMASK" : 1 },
+								"textures" : [ null, null, null, null, null, null, null, "quickeffects/skymask" ]
+							}
+						]
+					}
+				]
+			},
+			"bounds" :
+			{
+				"source" : "cloudsky",
+				"offset" : "baselayer.effect.passes[0].constantshadervalues.blendoffset",
+				"origin" : "object.origin",
+				"size" : "object.size"
+			},
+
+			"properties" :
+			[
+				{
+					"key" : "cloudmotionspeed",
+					"bind" : "object.effects[0].passes[0].constantshadervalues.speedx",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_cloudmotion_speed",
+						"value" : 0.1,
+						"min" : -0.2,
+						"max" : 0.2,
+						"step" : 0.01,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 0,
+						"order" : 286
+					}
+				},
+				{
+					"key" : "cloudmotiondistortion",
+					"bind" : "object.effects[1].passes[0].constantshadervalues.ripplestrength",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_cloudmotion_distortion",
+						"value" : 0.1,
+						"min" : 0,
+						"max" : 0.2,
+						"step" : 0.01,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 1,
+						"order" : 287
+					}
+				}
+			]
+		},
+
+		{
+			"id" : "reactivefog",
+			"text" : "ui_browse_quickeffect_reactivefog_title",
+			"icon" : "fa-fog",
+			"order" : 190,
+			"animated" : true,
+
+			"assets" :
+			{
+				"reactivefog" :
+				[
+					"materials/quickeffects/reactivefogground.json",
+					"materials/quickeffects/fog_relief.tex-json"
+				],
+				"shared" :
+				[
+					"materials/quickeffects/background_depth.tex-json"
+				]
+			},
+
+			"generate" : [ "backgrounddepth", "fogrelief" ],
+			"groundmesh" :
+			{
+				"source" : "quickeffects/reactivefog/simulation.json",
+				"material" : "materials/quickeffects/reactivefogground.json"
+			},
+			"layer" :
+			{
+				"file" : "quickeffects/reactivefog/layer.json"
+			},
+
+			"properties" :
+			[
+				{
+					"key" : "reactivefogheight",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_reactivefog_height",
+						"value" : 50,
+						"min" : 10,
+						"max" : 80,
+						"step" : 1,
+						"index" : 0,
+						"order" : 291
+					}
+				},
+				{
+					"key" : "reactivefogcolor",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "color",
+						"text" : "ui_browse_quickeffect_reactivefog_color",
+						"value" : "1 1 1",
+						"index" : 1,
+						"order" : 292
+					}
+				},
+				{
+					"key" : "reactivefogdensity",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_reactivefog_density",
+						"value" : 0.98,
+						"min" : 0,
+						"max" : 1,
+						"step" : 0.01,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 2,
+						"order" : 293
+					}
+				},
+				{
+					"key" : "reactivefogmotion",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_reactivefog_motion",
+						"value" : 8,
+						"min" : 0,
+						"max" : 20,
+						"step" : 0.1,
+						"precision" : 1,
+						"fraction" : true,
+						"index" : 3,
+						"order" : 294
+					}
+				},
+				{
+					"key" : "reactivefoginteractive",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "bool",
+						"text" : "ui_browse_quickeffect_reactivefog_cursor_interaction",
+						"value" : true,
+						"index" : 4,
+						"order" : 295
+					}
+				},
+				{
+					"key" : "reactivefogcursorinfluence",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_reactivefog_cursor_influence_strength",
+						"value" : 0.4,
+						"min" : 0,
+						"max" : 0.4,
+						"step" : 0.01,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 5,
+						"order" : 296
+					}
+				},
+				{
+					"key" : "reactivefogviscosity",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_reactivefog_viscosity",
+						"value" : 1,
+						"min" : 0,
+						"max" : 20,
+						"step" : 0.1,
+						"precision" : 1,
+						"fraction" : true,
+						"index" : 6,
+						"order" : 297
+					}
+				},
+				{
+					"key" : "reactivefogcurling",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_reactivefog_curling",
+						"value" : 8,
+						"min" : 0,
+						"max" : 10,
+						"step" : 0.1,
+						"precision" : 1,
+						"fraction" : true,
+						"index" : 7,
+						"order" : 298
+					}
+				}
+			]
+		},
+
+		{
+			"id" : "lightshafts",
+			"text" : "ui_editor_preset_light_shafts_title",
+			"icon" : "fa-sun",
+			"order" : 200,
+			"renderorder" : 750,
+			"animated" : true,
+
+			"preset" :
+			{
+				"path" : "presets/lightshafts",
+				"variant" : 0
+			},
+
+			"overrides" :
+			{
+				"object.parallaxDepth" : "0.15 0.15",
+				"object.effect.passes[0].combos.DIRECTDRAW" : 1,
+				"object.effect.passes[0].constantshadervalues.point0" : "-0.09088 -0.13213",
+				"object.effect.passes[0].constantshadervalues.point1" : "1.36319 0.01961",
+				"object.effect.passes[0].constantshadervalues.point2" : "1.51436 1.03683",
+				"object.effect.passes[0].constantshadervalues.point3" : "-0.61308 1.20379",
+				"object.effect.passes[0].constantshadervalues.colorwexponent" :
+				{
+					"script" : "export { applyLightDensity as applyUserProperties } from 'quickeffects';\n",
+					"value" : 1
+				}
+			},
+
+			"transforms" :
+			[
+				{
+					"mode" : "aspectx",
+					"referenceaspect" : 1.780415,
+					"paths" :
+					[
+						"object.effect.passes[0].constantshadervalues.point0",
+						"object.effect.passes[0].constantshadervalues.point1",
+						"object.effect.passes[0].constantshadervalues.point2",
+						"object.effect.passes[0].constantshadervalues.point3"
+					]
+				}
+			],
+
+			"properties" :
+			[
+				{
+					"key" : "lightintensity",
+					"bind" : "object.effect.passes[0].constantshadervalues.colorwintensity",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_lightshafts_intensity",
+						"value" : 1,
+						"min" : 0,
+						"max" : 3,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 0,
+						"order" : 301
+					}
+				},
+				{
+					"key" : "lightdensity",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_lightshafts_density",
+						"value" : 1,
+						"min" : 0,
+						"max" : 2,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 1,
+						"order" : 302
+					}
+				}
+			]
+		},
+
+		{
+			"id" : "snow",
+			"text" : "ui_editor_preset_snow_particles_title",
+			"icon" : "fa-snowflake",
+			"order" : 300,
+			"animated" : true,
+
+			"assets" :
+			{
+				"snow" :
+				[
+					"particles/quickeffects/snowperspective.json",
+					"materials/quickeffects/snowperspective.json"
+				],
+				"shared" :
+				[
+					"materials/quickeffects/weatherdepth.json"
+				]
+			},
+
+			"generate" : [ "backgrounddepth" ],
+
+			"preset" :
+			{
+				"path" : "quickeffects/snow",
+				"variant" : 0
+			},
+
+			"overrides" :
+			{
+				"object.solid" : true,
+				"parent.parallaxDepth" : "0.15 0.15"
+			},
+
+			"transforms" :
+			[
+				{
+					"mode" : "scalelongestsidexy",
+					"referencescale" : 1.029,
+					"referencesize" : 1920,
+					"paths" :
+					[
+						"parent.scale"
+					]
+				}
+			],
+
+			"properties" :
+			[
+				{
+					"key" : "snowamount",
+					"bind" : "object.instanceoverride.count",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_snow_amount",
+						"value" : 1,
+						"min" : 0.1,
+						"max" : 2,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 0,
+						"order" : 401
+					}
+				},
+				{
+					"key" : "snowcolor",
+					"bind" : "object.instanceoverride.colorn",
+					"definition" :
+					{
+						"type" : "color",
+						"text" : "ui_browse_quickeffect_snow_color",
+						"value" : "1 1 1",
+						"index" : 1,
+						"order" : 402
+					}
+				},
+				{
+					"key" : "snowsize",
+					"bind" : "object.instanceoverride.size",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_snow_size",
+						"value" : 1,
+						"min" : 0,
+						"max" : 2,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 2,
+						"order" : 403
+					}
+				},
+				{
+					"key" : "snowimagecollisions",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "bool",
+						"text" : "ui_browse_quickeffect_snow_image_collisions",
+						"value" : true,
+						"index" : 3,
+						"order" : 404
+					}
+				}
+			]
+		},
+
+		{
+			"id" : "rain",
+			"text" : "ui_editor_preset_rain_title",
+			"icon" : "fa-cloud-rain",
+			"order" : 400,
+			"animated" : true,
+
+			"assets" :
+			{
+				"rain" :
+				[
+					"particles/quickeffects/rainperspectiveimpacts.json",
+					"materials/quickeffects/rainperspective.json",
+					"particles/quickeffects/rainimpact.json",
+					"materials/quickeffects/rainimpact.json"
+				],
+				"shared" :
+				[
+					"materials/quickeffects/weatherdepth.json"
+				]
+			},
+
+			"generate" : [ "backgrounddepth" ],
+
+			"preset" :
+			{
+				"path" : "quickeffects/rain",
+				"variant" : 0
+			},
+
+			"overrides" :
+			{
+				"object.solid" : true,
+				"parent.parallaxDepth" : "0.15 0.15",
+				"parent.angles" :
+				{
+					"script" : "export { applyRainAngle as applyUserProperties } from 'quickeffects';\n",
+					"value" : "0.00000 0.00000 0.00000"
+				},
+				"object.instanceoverride.controlpointangle0" :
+				{
+					"script" : "export { applyRainDepth as applyUserProperties } from 'quickeffects';\n",
+					"value" : "0.00000 0.00000 0.00000"
+				}
+			},
+
+			"transforms" :
+			[
+				{
+					"mode" : "scalelongestsidexy",
+					"referencescale" : 1,
+					"referencesize" : 2560,
+					"paths" :
+					[
+						"parent.scale"
+					]
+				}
+			],
+
+			"properties" :
+			[
+				{
+					"key" : "rainamount",
+					"bind" : "object.instanceoverride.count",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_rain_amount",
+						"value" : 1,
+						"min" : 0.1,
+						"max" : 2,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 0,
+						"order" : 501
+					}
+				},
+				{
+					"key" : "rainsize",
+					"bind" : "object.instanceoverride.size",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_rain_size",
+						"value" : 1,
+						"min" : 0,
+						"max" : 3,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 1,
+						"order" : 502
+					}
+				},
+				{
+					"key" : "raincolor",
+					"bind" : "object.instanceoverride.colorn",
+					"definition" :
+					{
+						"type" : "color",
+						"text" : "ui_browse_quickeffect_rain_color",
+						"value" : "1 1 1",
+						"index" : 2,
+						"order" : 503
+					}
+				},
+				{
+					"key" : "rainangle",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_rain_angle",
+						"value" : 0,
+						"min" : -45,
+						"max" : 45,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 3,
+						"order" : 504
+					}
+				},
+				{
+					"key" : "raindepth",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_rain_depth",
+						"value" : 0,
+						"min" : -20,
+						"max" : 20,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 4,
+						"order" : 505
+					}
+				},
+				{
+					"key" : "rainimagecollisions",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "bool",
+						"text" : "ui_browse_quickeffect_rain_image_collisions",
+						"value" : true,
+						"index" : 5,
+						"order" : 506
+					}
+				}
+			]
+		},
+
+		{
+			"id" : "screendrops",
+			"text" : "ui_browse_quickeffect_screendrops_title",
+			"icon" : "fa-raindrops",
+			"order" : 500,
+			"renderorder" : 900,
+			"animated" : true,
+
+			"preset" :
+			{
+				"path" : "presets/rain",
+				"variant" : 4
+			},
+
+			"overrides" :
+			{
+				"object.solid" : true,
+				"object.parallaxDepth" : "0.1 0.1"
+			},
+
+			"transforms" :
+			[
+				{
+					"mode" : "scalelongestside",
+					"referencescale" : 1.35009,
+					"referencesize" : 2560,
+					"paths" :
+					[
+						"object.scale"
+					]
+				}
+			],
+
+			"properties" :
+			[
+				{
+					"key" : "screendropscount",
+					"bind" : "object.instanceoverride.count",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_screendrops_count",
+						"value" : 1,
+						"min" : 0,
+						"max" : 2,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 0,
+						"order" : 601
+					}
+				},
+				{
+					"key" : "screendropscolor",
+					"bind" : "object.instanceoverride.colorn",
+					"definition" :
+					{
+						"type" : "color",
+						"text" : "ui_browse_quickeffect_screendrops_color",
+						"value" : "1.00000 1.00000 1.00000",
+						"index" : 1,
+						"order" : 602
+					}
+				},
+				{
+					"key" : "screendropsspeed",
+					"bind" : "object.instanceoverride.rate",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_screendrops_speed",
+						"value" : 1,
+						"min" : 0,
+						"max" : 2,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 2,
+						"order" : 603
+					}
+				}
+			]
+		},
+
+		{
+			"id" : "dustmotes",
+			"text" : "ui_editor_preset_light_shafts_variant_dust_motes",
+			"icon" : "fa-sun-dust",
+			"order" : 600,
+			"animated" : true,
+
+			"preset" :
+			{
+				"path" : "presets/lightshafts",
+				"variant" : 3
+			},
+
+			"overrides" :
+			{
+				"object.solid" : true,
+				"object.parallaxDepth" : "0.15 0.15"
+			},
+
+			"transforms" :
+			[
+				{
+					"mode" : "scalelongestside",
+					"referencescale" : 1.53115,
+					"referencesize" : 2560,
+					"paths" :
+					[
+						"object.scale"
+					]
+				}
+			],
+
+			"properties" :
+			[
+				{
+					"key" : "dustmotescount",
+					"bind" : "object.instanceoverride.count",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_dustmotes_count",
+						"value" : 1,
+						"min" : 0,
+						"max" : 2,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 0,
+						"order" : 701
+					}
+				},
+				{
+					"key" : "dustmotessize",
+					"bind" : "object.instanceoverride.size",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_dustmotes_size",
+						"value" : 1,
+						"min" : 0,
+						"max" : 2,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 1,
+						"order" : 702
+					}
+				},
+				{
+					"key" : "dustmotescolor",
+					"bind" : "object.instanceoverride.colorn",
+					"definition" :
+					{
+						"type" : "color",
+						"text" : "ui_browse_quickeffect_dustmotes_color",
+						"value" : "0.99216 0.97647 0.69804",
+						"index" : 2,
+						"order" : 703
+					}
+				}
+			]
+		},
+
+		{
+			"id" : "sparkle",
+			"text" : "ui_editor_preset_magic_light_sparkle",
+			"icon" : "fa-sparkles",
+			"order" : 700,
+			"animated" : true,
+
+			"preset" :
+			{
+				"path" : "presets/magic",
+				"variant" : 13
+			},
+
+			"overrides" :
+			{
+				"object.solid" : true,
+				"object.parallaxDepth" : "0.3 0.3"
+			},
+
+			"transforms" :
+			[
+				{
+					"mode" : "scalelongestside",
+					"referencescale" : 1.41731,
+					"referencesize" : 2560,
+					"paths" :
+					[
+						"object.scale"
+					]
+				}
+			],
+
+			"properties" :
+			[
+				{
+					"key" : "sparklecolor",
+					"bind" : "object.instanceoverride.colorn",
+					"definition" :
+					{
+						"type" : "color",
+						"text" : "ui_browse_quickeffect_sparkle_color",
+						"value" : "0.78039 0.70196 1.00000",
+						"index" : 0,
+						"order" : 801
+					}
+				},
+				{
+					"key" : "sparklesize",
+					"bind" : "object.instanceoverride.size",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_sparkle_size",
+						"value" : 1,
+						"min" : 0,
+						"max" : 2,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 1,
+						"order" : 802
+					}
+				},
+				{
+					"key" : "sparklecount",
+					"bind" : "object.instanceoverride.count",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_sparkle_count",
+						"value" : 1,
+						"min" : 0,
+						"max" : 2,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 2,
+						"order" : 803
+					}
+				}
+			]
+		},
+
+		{
+			"id" : "underwater",
+			"text" : "ui_browse_quickeffect_underwater_title",
+			"icon" : "fa-water",
+			"order" : 800,
+			"animated" : true,
+
+			"layer" :
+			{
+				"file" : "quickeffects/postprocesslayer.json",
+				"effects" :
+				[
+					{
+						"file" : "effects/wateroverlay/effect.json",
+						"name" : "",
+						"visible" : true,
+						"passes" :
+						[
+							{
+								"constantshadervalues" :
+								{
+									"animationspeed" :
+									{
+										"user" : "underwatereffectspeed",
+										"value" : 0.5
+									},
+									"scale" : 0.666,
+									"strength" :
+									{
+										"user" : "underwatercausticsdistortion",
+										"value" : 0.30000001
+									}
+								}
+							}
+						]
+					},
+					{
+						"file" : "effects/watercaustics/effect.json",
+						"name" : "",
+						"visible" : true,
+						"passes" :
+						[
+							{
+								"constantshadervalues" :
+								{
+									"ui_editor_properties_blur" : 0.08,
+									"ui_editor_properties_brightness" :
+									{
+										"user" : "underwatercausticsstrength",
+										"value" : 0.5
+									},
+									"ui_editor_properties_chromatic_aberration" : 1.0,
+									"ui_editor_properties_color_end" : "0.4 0.6 1",
+									"ui_editor_properties_color_start" : "0.7 0.9 1",
+									"ui_editor_properties_distortion" : 1.0,
+									"ui_editor_properties_glow" : 0.24,
+									"ui_editor_properties_granularity" : 1.43,
+									"ui_editor_properties_speed" :
+									{
+										"user" : "underwatereffectspeed",
+										"value" : 0.5
+									},
+									"ui_editor_properties_time_offset" : 0.0
+								}
+							}
+						]
+					}
+				]
+			},
+
+			"properties" :
+			[
+				{
+					"key" : "underwatercausticsstrength",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_underwater_caustics_strength",
+						"value" : 0.5,
+						"min" : 0,
+						"max" : 2,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 0,
+						"order" : 901
+					}
+				},
+				{
+					"key" : "underwatercausticsdistortion",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_underwater_distortion",
+						"value" : 0.3,
+						"min" : 0,
+						"max" : 2,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 1,
+						"order" : 902
+					}
+				},
+				{
+					"key" : "underwatereffectspeed",
+					"bind" : "",
+					"definition" :
+					{
+						"type" : "slider",
+						"text" : "ui_browse_quickeffect_underwater_speed",
+						"value" : 0.5,
+						"min" : 0,
+						"max" : 2,
+						"step" : 0.1,
+						"precision" : 2,
+						"fraction" : true,
+						"index" : 2,
+						"order" : 903
+					}
+				}
+			]
+		}
+	]
+}
