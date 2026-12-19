@@ -7,7 +7,9 @@
 - 壁纸默认库改为 `~/Pictures/Wallpapers`；旧 `~/Templates` 作为次级根；设置页显示实际
   路径并带「打开壁纸目录」。
 - 应用数据统一走 `XDG_DATA_HOME`，旧数据自动复制；内核与界面规则一致。
-- 应用 ID 改为 `io.github.sunrise_valley.WallpaperHub`，旧 cosmic 配置自动迁移。
+- 应用 ID 改为 `io.github.sunrise_valley.wallpaper_hub`（Flathub `io.github.*` 映射规则：
+  `sunrise_valley`→`sunrise-valley`、`wallpaper_hub`→`wallpaper-hub`，与 GitHub 仓库
+  `Sunrise-Valley/wallpaper-hub` 对齐），旧 cosmic 配置自动迁移。
 - AppStream 元数据修正并安装到 `/usr/share/metainfo/`；四个文件的 GPL SPDX 头按项目
   MIT 许可统一为 MIT。
 - 跨工坊依赖改为用户确认：下载页树形待办 + 属性页下载入口，不自动下载。
@@ -44,8 +46,10 @@
    **旧库次级只读根**，已有壁纸不搬家；新下载进新主目录。
    `WPHUB_LIBRARY_DIRS` 和配置里的 `library_dirs` 仍然优先。
 2. **应用 ID**：`io.github.wallpaperhub.WallpaperHub` →
-   `io.github.sunrise_valley.WallpaperHub`。桌面文件、图标、AppStream、托盘、窗口
-   `app_id`、cosmic 配置目录一起改；旧配置做一次迁移。
+   `io.github.sunrise_valley.WallpaperHub` → `io.github.sunrise_valley.wallpaper_hub`
+   （2026-12-19 按 Flathub `io.github.*` 仓库映射规则再调整；后者映射到
+   `github.com/sunrise-valley/wallpaper-hub`）。桌面文件、图标、AppStream、托盘、窗口
+   `app_id`、cosmic 配置目录一起改；两个旧 ID 的配置启动时都做一次迁移。
 3. **跨工坊依赖**：默认**不自动下载**。下载 A 后，在「下载 → 最近任务」的 A 下方显示
    缩进的 `└─ 工坊依赖 B` 和「下载 / 暂不」；A 的属性页始终显示未下载依赖的下载入口。
    保留扫描器与渲染器的跨件修复；删除自动下载队列、闸门和自动上限。
@@ -240,11 +244,13 @@
 
 > 已包含在 v1.1.4（2026-12-13，已真机验收）。
 
-- [x] 新 ID：`io.github.sunrise_valley.WallpaperHub`。
+- [x] 新 ID：`io.github.sunrise_valley.WallpaperHub`（随后于 2026-12-19 改为
+      `io.github.sunrise_valley.wallpaper_hub`）。
 - [x] 更新：`resources/app.desktop`、`resources/app.metainfo.xml`、hicolor 图标文件名、
       `tray.rs`、`win_activate.rs::APP_ID`、`app.rs` 的 `APP_ID` 与测试、`build-deb.sh`。
 - [x] 启动时若新 cosmic 配置目录不存在、旧
-      `~/.config/cosmic/io.github.wallpaperhub.WallpaperHub` 存在，则复制一份。
+      `~/.config/cosmic/io.github.wallpaperhub.WallpaperHub` 或
+      `~/.config/cosmic/io.github.sunrise_valley.WallpaperHub` 存在，则复制一份。
 - [x] 验收：新配置目录生效；旧配置项（库目录/筛选/色彩等）没有丢；托盘和窗口
       `app_id` 与新桌面文件一致。
 

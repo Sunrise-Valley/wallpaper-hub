@@ -19,10 +19,16 @@ pub const WALLPAPERS_DIR_NAME: &str = "Wallpapers";
 /// 旧版本的默认库目录名（保留为 legacy 次级根）。
 pub const LEGACY_DIR_NAME: &str = "Templates";
 
-/// 旧应用 ID（配置迁移用）。
-pub const LEGACY_APP_ID: &str = "io.github.wallpaperhub.WallpaperHub";
-/// 新应用 ID。
-pub const APP_ID: &str = "io.github.sunrise_valley.WallpaperHub";
+/// 旧应用 ID（配置迁移用，按新→旧排列）。
+pub const LEGACY_APP_IDS: &[&str] = &[
+    "io.github.sunrise_valley.WallpaperHub",
+    "io.github.wallpaperhub.WallpaperHub",
+];
+/// 当前应用 ID。
+///
+/// Flathub 对 `io.github.*` 的映射规则：把 `_` 换成 `-` 后得到仓库 URL
+/// `https://github.com/sunrise-valley/wallpaper-hub`（大小写不敏感）。
+pub const APP_ID: &str = "io.github.sunrise_valley.wallpaper_hub";
 
 fn nonempty_absolute(v: Option<&OsStr>) -> Option<PathBuf> {
     let v = v?;
@@ -378,35 +384,37 @@ mod tests {
     }
 
     #[test]
-    fn app_id_migration_copies_old_config_once() {
-        let root = tmpdir("appid");
-        let base = root.join("cosmic");
-        std::fs::create_dir_all(base.join(LEGACY_APP_ID).join("v1")).unwrap();
-        std::fs::write(base.join(LEGACY_APP_ID).join("v1/default_fps"), "27").unwrap();
-        std::fs::write(base.join(LEGACY_APP_ID).join("v1/extra"), "keep").unwrap();
-        migrate_cosmic_config_in(&base, LEGACY_APP_ID, APP_ID);
-        assert_eq!(
-            std::fs::read_to_string(base.join(APP_ID).join("v1/default_fps")).unwrap(),
-            "27"
-        );
-        assert_eq!(
-            std::fs::read_to_string(base.join(APP_ID).join("v1/extra")).unwrap(),
-            "keep"
-        );
-        // 新目录已存在 ⇒ 只补缺失文件，不覆盖用户后来改过的值
-        std::fs::write(base.join(APP_ID).join("v1/default_fps"), "40").unwrap();
-        std::fs::remove_file(base.join(APP_ID).join("v1/extra")).unwrap();
-        migrate_cosmic_config_in(&base, LEGACY_APP_ID, APP_ID);
-        assert_eq!(
-            std::fs::read_to_string(base.join(APP_ID).join("v1/default_fps")).unwrap(),
-            "40"
-        );
-        assert_eq!(
-            std::fs::read_to_string(base.join(APP_ID).join("v1/extra")).unwrap(),
-            "keep",
-            "新目录已有内容时补全缺失文件"
-        );
-        let _ = std::fs::remove_dir_all(root);
+    fn app_id_migration_copies_each_old_config_once() {
+        for legacy in LEGACY_APP_IDS {
+            let root = tmpdir("appid");
+            let base = root.join("cosmic");
+            std::fs::create_dir_all(base.join(legacy).join("v1")).unwrap();
+            std::fs::write(base.join(legacy).join("v1/default_fps"), "27").unwrap();
+            std::fs::write(base.join(legacy).join("v1/extra"), "keep").unwrap();
+            migrate_cosmic_config_in(&base, legacy, APP_ID);
+            assert_eq!(
+                std::fs::read_to_string(base.join(APP_ID).join("v1/default_fps")).unwrap(),
+                "27"
+            );
+            assert_eq!(
+                std::fs::read_to_string(base.join(APP_ID).join("v1/extra")).unwrap(),
+                "keep"
+            );
+            // 新目录已存在 ⇒ 只补缺失文件，不覆盖用户后来改过的值
+            std::fs::write(base.join(APP_ID).join("v1/default_fps"), "40").unwrap();
+            std::fs::remove_file(base.join(APP_ID).join("v1/extra")).unwrap();
+            migrate_cosmic_config_in(&base, legacy, APP_ID);
+            assert_eq!(
+                std::fs::read_to_string(base.join(APP_ID).join("v1/default_fps")).unwrap(),
+                "40"
+            );
+            assert_eq!(
+                std::fs::read_to_string(base.join(APP_ID).join("v1/extra")).unwrap(),
+                "keep",
+                "新目录已有内容时补全缺失文件"
+            );
+            let _ = std::fs::remove_dir_all(root);
+        }
     }
 
     #[cfg(unix)]

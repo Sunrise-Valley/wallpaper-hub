@@ -4,6 +4,17 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Changed — 应用 ID
+
+* 应用 ID 调整为 `io.github.sunrise_valley.wallpaper_hub`：按 Flathub 对
+  `io.github.*` 的仓库映射规则（`_`→`-`）正好指向现有仓库
+  `github.com/sunrise-valley/wallpaper-hub`；桌面文件、图标、AppStream、托盘、窗口
+  `app_id` 与 cosmic 配置目录同步更新，旧的两个 ID
+  （`io.github.sunrise_valley.WallpaperHub`、`io.github.wallpaperhub.WallpaperHub`）
+  的配置在启动时自动复制迁移。
+
 ## [1.1.6] - 2026-12-14
 
 ### Fixed — KDE Plasma 自启动

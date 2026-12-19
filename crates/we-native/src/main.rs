@@ -5826,7 +5826,7 @@ fn read_global_fps() -> u64 {
             std::path::PathBuf::from(home).join(".config")
         });
     // 应用 ID 改名前后的目录都认：内核可能比界面先启动，迁移还没发生。
-    for id in [paths::APP_ID, paths::LEGACY_APP_ID] {
+    for id in std::iter::once(paths::APP_ID).chain(paths::LEGACY_APP_IDS.iter().copied()) {
         let p = base
             .join("cosmic")
             .join(id)

@@ -786,7 +786,9 @@ impl cosmic::Application for AppModel {
     ) -> (Self, Task<cosmic::Action<Self::Message>>) {
         // 路径/应用 ID 升级迁移必须在第一次读配置/状态之前完成。
         crate::paths::migrate_legacy_data();
-        crate::paths::migrate_cosmic_config(crate::paths::LEGACY_APP_ID, Self::APP_ID);
+        for old_id in crate::paths::LEGACY_APP_IDS {
+            crate::paths::migrate_cosmic_config(old_id, Self::APP_ID);
+        }
 
         let mut nav = nav_bar::Model::default();
 

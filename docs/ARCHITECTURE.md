@@ -303,7 +303,7 @@ Steam tree. The same fallback is applied to `~/.cache/wallpaper-hub/last-applied
 
 | Path | Owner | Contents |
 |---|---|---|
-| `$XDG_CONFIG_HOME/cosmic/io.github.sunrise_valley.WallpaperHub/v1/` | UI | settings, per-scene fps table, per-wallpaper colour and property overrides |
+| `$XDG_CONFIG_HOME/cosmic/io.github.sunrise_valley.wallpaper_hub/v1/` | UI | settings, per-scene fps table, per-wallpaper colour and property overrides |
 | `$XDG_CACHE_HOME/wallpaper-hub/` (default `~/.cache/wallpaper-hub/`) | UI | workshop metadata cache, promo image cache, thumbnails |
 | `$XDG_CACHE_HOME/wallpaper-hub/last-applied` | kernel | the single "restore this after restart" record |
 | `$XDG_DATA_HOME/wallpaper-hub/library_dirs` (default `~/.local/share/wallpaper-hub/library_dirs`) | UI writes, kernel reads | the effective library roots, one per line |

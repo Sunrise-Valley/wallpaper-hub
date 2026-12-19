@@ -13,9 +13,12 @@ pub const WALLPAPERS_DIR_NAME: &str = "Wallpapers";
 /// 旧版本的默认库目录名（保留为 legacy 次级根）。
 pub const LEGACY_DIR_NAME: &str = "Templates";
 /// 当前应用 ID（cosmic 配置目录名）。
-pub const APP_ID: &str = "io.github.sunrise_valley.WallpaperHub";
-/// 旧应用 ID（只用于读取升级前的 cosmic 配置）。
-pub const LEGACY_APP_ID: &str = "io.github.wallpaperhub.WallpaperHub";
+pub const APP_ID: &str = "io.github.sunrise_valley.wallpaper_hub";
+/// 旧应用 ID（只用于读取升级前的 cosmic 配置，按新→旧排列）。
+pub const LEGACY_APP_IDS: &[&str] = &[
+    "io.github.sunrise_valley.WallpaperHub",
+    "io.github.wallpaperhub.WallpaperHub",
+];
 
 fn nonempty_absolute(v: Option<&OsStr>) -> Option<PathBuf> {
     let v = v?;

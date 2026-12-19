@@ -105,24 +105,24 @@ install -m 0644 packaging/systemd/wallpaper-hub.service \
 
 # Desktop entry + icon (single source of truth: the crate's resources/).
 install -m 0644 crates/wallpaper-hub/resources/app.desktop \
-  "$STAGE/usr/share/applications/io.github.sunrise_valley.WallpaperHub.desktop"
+  "$STAGE/usr/share/applications/io.github.sunrise_valley.wallpaper_hub.desktop"
 install -m 0644 crates/wallpaper-hub/resources/app.metainfo.xml \
-  "$STAGE/usr/share/metainfo/io.github.sunrise_valley.WallpaperHub.metainfo.xml"
+  "$STAGE/usr/share/metainfo/io.github.sunrise_valley.wallpaper_hub.metainfo.xml"
 install -m 0644 crates/wallpaper-hub/resources/icons/hicolor/scalable/apps/icon.svg \
-  "$STAGE/usr/share/icons/hicolor/scalable/apps/io.github.sunrise_valley.WallpaperHub.svg"
+  "$STAGE/usr/share/icons/hicolor/scalable/apps/io.github.sunrise_valley.wallpaper_hub.svg"
 
 # AppStream is what software centers read. Validate when the tool is available;
 # do not make the build depend on it (release rootfs images may not ship it).
 if command -v appstreamcli >/dev/null 2>&1; then
   if ! appstreamcli validate --no-net \
-      "$STAGE/usr/share/metainfo/io.github.sunrise_valley.WallpaperHub.metainfo.xml" \
+      "$STAGE/usr/share/metainfo/io.github.sunrise_valley.wallpaper_hub.metainfo.xml" \
       >/dev/null 2>&1; then
     log "warning: appstreamcli validation reported problems"
   fi
 fi
 if command -v desktop-file-validate >/dev/null 2>&1; then
   if ! desktop-file-validate \
-      "$STAGE/usr/share/applications/io.github.sunrise_valley.WallpaperHub.desktop" \
+      "$STAGE/usr/share/applications/io.github.sunrise_valley.wallpaper_hub.desktop" \
       >/dev/null 2>&1; then
     log "warning: desktop-file-validate reported problems"
   fi

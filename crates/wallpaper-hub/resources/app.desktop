@@ -2,7 +2,7 @@
 Name=Wallpaper Hub
 Comment=Wallpaper Engine style wallpaper manager for COSMIC
 Type=Application
-Icon=io.github.sunrise_valley.WallpaperHub
+Icon=io.github.sunrise_valley.wallpaper_hub
 Exec=wallpaper-hub
 Terminal=false
 StartupNotify=true

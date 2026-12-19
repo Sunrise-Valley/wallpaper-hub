@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.sunrise_valley.WallpaperHub</id>
+  <id>io.github.sunrise_valley.wallpaper_hub</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <name>Wallpaper Hub</name>
@@ -26,7 +26,7 @@
       <li>Steam Workshop download using the user's own account, without SteamCMD</li>
     </ul>
   </description>
-  <launchable type="desktop-id">io.github.sunrise_valley.WallpaperHub.desktop</launchable>
+  <launchable type="desktop-id">io.github.sunrise_valley.wallpaper_hub.desktop</launchable>
   <url type="homepage">https://sunrise-valley.github.io/wallpaper-hub/</url>
   <url type="bugtracker">https://github.com/Sunrise-Valley/wallpaper-hub/issues</url>
   <url type="vcs-browser">https://github.com/Sunrise-Valley/wallpaper-hub</url>
