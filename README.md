@@ -150,7 +150,6 @@ systemctl --user enable --now wallpaper-hub.service
   下载页和属性页会给出被引用作品的下载入口，由你决定是否下载；不会自动下载，
   也不会订阅这些作品。
 - `.tex` 内嵌 MP4 的视频贴图使用软件逐帧解码，会额外占用一个后台解码线程和少量显存。
-- `effects/shimmer` 仍会被跳过（shader 的 vec4/vec3 隐式截断）。
 - 下载只做结构校验，不含杀毒引擎；详细威胁模型见 [安全](docs/SECURITY.md)。
 
 ## 法律

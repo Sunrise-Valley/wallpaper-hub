@@ -1000,6 +1000,8 @@ pub fn hlsl_stage_compat(vert: &str, frag: &str) -> (String, String) {
     let (v, f) = unify_varyings(vert, frag);
     let v = fix_narrow_assignments(&v);
     let f = fix_narrow_assignments(&f);
+    let v = fix_narrow_call_args(&v);
+    let f = fix_narrow_call_args(&f);
     let v = fix_int_inits(&v);
     let f = fix_int_inits(&f);
     let v = promote_int_literals(&v);
@@ -1437,6 +1439,261 @@ fn fix_narrow_assignments(src: &str) -> String {
     if changed > 0 {
         // 只改类型已知的整行赋值，改了几处自己说出来（免得"以为改了其实没改"）
         out.push_str(&format!("// [hlsl-compat] 隐式截断补 swizzle：{changed} 处\n"));
+    }
+    out
+}
+
+/// 收集本文件里声明过的向量/标量变量类型（varying/attribute/uniform/局部变量/函数参数）。
+/// 只用于把已知宽类型变量传给窄类型形参时补 swizzle，避免改表达式或未知标识符。
+fn collect_scalar_vec_types(src: &str) -> std::collections::HashMap<String, String> {
+    let mut types = std::collections::HashMap::new();
+    for l in src.lines() {
+        let code = l.split("//").next().unwrap_or("");
+        let mut rest = code;
+        while let Some(p) = rest.find("vec") {
+            let before_ok = p == 0
+                || !(rest.as_bytes()[p - 1].is_ascii_alphanumeric()
+                    || rest.as_bytes()[p - 1] == b'_');
+            if !before_ok {
+                rest = &rest[p + 3..];
+                continue;
+            }
+            let after = &rest[p + 3..];
+            let Some((digits, after_ty)) = after.split_at_checked(1) else {
+                rest = after;
+                continue;
+            };
+            if !matches!(digits, "2" | "3" | "4") || !after_ty.starts_with(char::is_whitespace) {
+                rest = after;
+                continue;
+            }
+            let ty = &rest[p..p + 4];
+            let tail = after_ty.trim_start();
+            let name: String = tail
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() {
+                let after_name = tail[name.len()..].trim_start();
+                // `vec2 foo(` 是函数返回类型声明，不是变量
+                if !after_name.starts_with('(') {
+                    types.entry(name).or_insert_with(|| ty.to_string());
+                }
+            }
+            rest = after_ty;
+        }
+        // 标量 float 参数/局部变量在窄化实参时也可能需要 .x；只收显式声明，避免把任意单词当 float
+        for line_part in code.split(|c: char| "(),;={}".contains(c)) {
+            let t = line_part.trim();
+            let mut toks = t.split_whitespace();
+            let Some(first) = toks.next() else { continue };
+            let first = first
+                .trim_start_matches("const")
+                .trim_start_matches("uniform")
+                .trim_start_matches("varying")
+                .trim_start_matches("attribute")
+                .trim_start_matches("in")
+                .trim_start_matches("out");
+            if first != "float" {
+                continue;
+            }
+            if let Some(name) = toks.next() {
+                let name = name.trim_matches(|c: char| !(c.is_alphanumeric() || c == '_'));
+                if !name.is_empty() {
+                    types.entry(name.to_string()).or_insert_with(|| "float".to_string());
+                }
+            }
+        }
+    }
+    types
+}
+
+/// 收集用户自定义函数的名字 → 各形参的向量宽度（float=1/vec2=2/vec3=3/vec4=4；
+/// 其它类型记 None）。只看单行签名（内置 common.h 的函数签名都是单行）。
+fn collect_function_params(src: &str) -> std::collections::HashMap<String, Vec<Option<u8>>> {
+    let mut funcs = std::collections::HashMap::new();
+    const KEYWORDS: &[&str] = &[
+        "if", "for", "while", "switch", "return", "else", "do", "struct", "case", "break",
+        "continue", "discard", "void",
+    ];
+    for l in src.lines() {
+        let code = l.split("//").next().unwrap_or("").trim();
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        let Some(open) = code.find('(') else { continue };
+        let Some(close) = code[open + 1..].find(')').map(|p| open + 1 + p) else {
+            continue;
+        };
+        let head = code[..open].trim();
+        let head_toks: Vec<&str> = head.split_whitespace().collect();
+        if head_toks.len() < 2 {
+            continue;
+        }
+        let name = head_toks[head_toks.len() - 1];
+        let ret_ty = head_toks[head_toks.len() - 2];
+        if !(width_of(ret_ty).is_some() || ret_ty == "void" || ret_ty == "bool"
+            || ret_ty.starts_with("mat") || ret_ty.starts_with("ivec")
+            || ret_ty.starts_with("uvec") || ret_ty.starts_with("sampler"))
+        {
+            continue;
+        }
+        if KEYWORDS.contains(&name) || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let params_src = &code[open + 1..close];
+        let mut params = Vec::new();
+        for raw in params_src.split(',') {
+            let mut toks = raw.split_whitespace();
+            let first = toks.next().unwrap_or("");
+            let ty = match first {
+                "in" | "out" | "inout" | "const" | "highp" | "mediump" | "lowp" => {
+                    toks.next().unwrap_or("")
+                }
+                _ => first.trim_start_matches("const"),
+            };
+            if ty.is_empty() || ty == "void" {
+                continue;
+            }
+            params.push(width_of(ty));
+        }
+        funcs.insert(name.to_string(), params);
+    }
+    funcs
+}
+
+/// 把顶层逗号分隔的参数列表切开（忽略括号/方括号嵌套），保留原始空白。
+fn split_call_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(s[start..i].to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(s[start..].to_string());
+    out
+}
+
+/// 规则②b：把已知宽类型变量传给窄向量形参（用户自定义函数）时补 swizzle。
+/// HLSL 允许 `f(vec4)` 调用 `f(vec2)`（隐式取前两个分量），GLSL ES 报类型不匹配。
+/// 真实素材：内置 `effects/shimmer` 的 `rotateVec2(v_TexCoord, ...)`（`v_TexCoord` 是 vec4）。
+fn fix_narrow_call_args(src: &str) -> String {
+    let vars = collect_scalar_vec_types(src);
+    let funcs = collect_function_params(src);
+    if funcs.is_empty() || vars.is_empty() {
+        return src.to_string();
+    }
+    let mut out = String::with_capacity(src.len() + 32);
+    let mut changed = 0usize;
+    for l in src.lines() {
+        let comment = match l.find("//") {
+            Some(p) => &l[p..],
+            None => "",
+        };
+        let code = l.split("//").next().unwrap_or("");
+        let mut line_out = String::with_capacity(code.len() + 16);
+        let mut cursor = 0usize;
+        while cursor < code.len() {
+            let rest = &code[cursor..];
+            let mut best: Option<(usize, String)> = None;
+            for fname in funcs.keys() {
+                let bytes = rest.as_bytes();
+                let fbytes = fname.as_bytes();
+                let mut search = 0usize;
+                while let Some(pos) = rest[search..].find(fname) {
+                    let p = search + pos;
+                    let before_ok = p == 0
+                        || !(bytes[p - 1].is_ascii_alphanumeric() || bytes[p - 1] == b'_');
+                    let after = p + fbytes.len();
+                    let mut j = after;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    let after_ok = j < bytes.len() && bytes[j] == b'(';
+                    if before_ok && after_ok && best.as_ref().map_or(true, |(bp, _)| p < *bp) {
+                        best = Some((p, fname.clone()));
+                        break;
+                    }
+                    search = p + 1;
+                }
+            }
+            let Some((p, fname)) = best else {
+                line_out.push_str(rest);
+                break;
+            };
+            if p > 0 {
+                line_out.push_str(&rest[..p]);
+            }
+            let call_start = p + fname.len();
+            let after_name = &rest[call_start..];
+            let open_rel = after_name.find('(').unwrap();
+            let open = call_start + open_rel;
+            // 找匹配的右括号（单行内）
+            let mut depth = 0i32;
+            let mut close = None;
+            for (i, c) in rest[open..].char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(open + i);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(close) = close else {
+                line_out.push_str(&rest[p..open]);
+                cursor += open;
+                continue;
+            };
+            let inside = &rest[open + 1..close];
+            let params = &funcs[&fname];
+            let mut args = split_call_args(inside);
+            let mut any_changed = false;
+            for (idx, arg) in args.iter_mut().enumerate() {
+                let Some(Some(pw)) = params.get(idx) else { continue };
+                let trimmed = arg.trim();
+                if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let Some(vty) = vars.get(trimmed) else { continue };
+                let Some(vw) = width_of(vty) else { continue };
+                if vw > *pw && *pw >= 1 {
+                    let sw = &"xyzw"[..*pw as usize];
+                    let new_arg = format!("{trimmed}.{sw}");
+                    let lead = &arg[..arg.len() - arg.trim_start().len()];
+                    let trail = &arg[arg.trim_end().len()..];
+                    *arg = format!("{lead}{new_arg}{trail}");
+                    any_changed = true;
+                    changed += 1;
+                }
+            }
+            if any_changed {
+                line_out.push_str(&rest[p..open + 1]);
+                line_out.push_str(&args.join(","));
+                line_out.push(')');
+            } else {
+                line_out.push_str(&rest[p..close + 1]);
+            }
+            cursor += close + 1;
+        }
+        out.push_str(&line_out);
+        out.push_str(comment);
+        out.push('\n');
+    }
+    if changed > 0 {
+        out.push_str(&format!("// [hlsl-compat] 窄形参实参补 swizzle：{changed} 处\n"));
     }
     out
 }
@@ -2701,6 +2958,17 @@ void main() { }
         assert!(vv.contains("v_NoiseCoord = v_TexCoord.xy;"), "{vv}");
         // 已经写了 swizzle 的赋值不能被再动一次
         assert!(vv.contains("v_TexCoord.xyzw = a_TexCoord.xyxy;"), "{vv}");
+    }
+
+    /// HLSL 隐式截断实参：`rotateVec2(vec4变量, ...)` ⇒ `rotateVec2(vec4变量.xy, ...)`。
+    /// 真实素材：内置 `effects/shimmer` 的 `rotateVec2(v_TexCoord, ...)`。
+    #[test]
+    fn implicit_truncating_call_argument_gets_swizzle() {
+        let f = "vec2 rotateVec2(vec2 v, float r)\n{\n\treturn v;\n}\n\nvarying vec4 v_TexCoord;\nuniform float u_direction;\nvoid main() {\n\tvec2 c = rotateVec2(v_TexCoord, -u_direction);\n\tvec2 d = rotateVec2(v_TexCoord.xy, -u_direction);\n}\n";
+        let (_, ff) = hlsl_stage_compat("void main() {}\n", f);
+        assert!(ff.contains("rotateVec2(v_TexCoord.xy, -u_direction)"), "{ff}");
+        assert!(ff.contains("rotateVec2(v_TexCoord.xy, -u_direction);"), "已写 swizzle 的不该二次追加: {ff}");
+        assert!(ff.contains("vec2 rotateVec2(vec2 v, float r)"), "函数声明不能改: {ff}");
     }
 
     /// HLSL 隐式取整 `int i = <float 表达式>` ⇒ `int(...)`；

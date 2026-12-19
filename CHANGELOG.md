@@ -4,6 +4,13 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed — 内置 `effects/shimmer` 不再跳过
+
+* HLSL 兼容层新增「窄形参实参补 swizzle」：当已知宽度的向量变量（如 `varying vec4 v_TexCoord`）传给用户自定义函数的窄向量形参（如 `vec2 rotateVec2(vec2 v, float r)`）时自动补 `.xy`/`.xyz`；覆盖此前 `effects/shimmer` 的 `rotateVec2(v_TexCoord, ...)` 编译失败。
+* 离线渲染 `3704273480` 实测 68 趟特效全部建成、0 趟跳过（原先跳过 `shimmer`）；新增单测，其他场景逐字节回归测试通过。
+
 ## [1.1.8] - 2026-12-20
 
 ### Changed — 移除内置官方资产，改为自动检测 Steam 目录

@@ -171,7 +171,6 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
   is downloaded automatically and no items are subscribed.
 - Embedded MP4 video textures use software per-frame decoding and cost one background
   decode thread plus a small amount of GPU memory.
-- `effects/shimmer` is still skipped (implicit vec4/vec3 truncation in its shader).
 - Downloads perform structural validation only, not antivirus scanning; see
   [Security](docs/SECURITY.md) for the threat model.
 
