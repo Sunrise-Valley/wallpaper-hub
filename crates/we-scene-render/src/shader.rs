@@ -446,7 +446,11 @@ pub fn load_shader(
     ext: &str,
 ) -> Result<String, String> {
     let raw = lookup(&format!("{name}.{ext}"), pkg, pkg_bytes, assets)
-        .ok_or_else(|| format!("找不到 shader {name}.{ext}（包内和内置/外部 assets 都没有）"))?;
+        .ok_or_else(|| {
+            format!(
+                "找不到 shader {name}.{ext}（scene.pkg、WE_ASSETS_DIR 和 Steam 中已安装的 Wallpaper Engine assets 都没有；引用引擎内置资产的场景需要安装 Wallpaper Engine 或配置 WE_ASSETS_DIR）"
+            )
+        })?;
     let expanded = resolve_includes(&raw, pkg, pkg_bytes, assets, 0);
     // 作者源码里会出现**多一个 `#endif`**（HLSL 编译器忽略，GL 预处理器报
     // `#endif without #if` ⇒ 整个阶段编译失败）。展开 include 之后统一容错。

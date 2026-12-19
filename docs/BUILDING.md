@@ -73,11 +73,13 @@ populated: `we-scene`, `we-scene-render` and `we-native` need only crates.io pac
 `[patch]` pointing at a local checkout). On a cold machine the first build needs network
 access for that git dependency.
 
-Built-in Wallpaper Engine assets live in `we-assets/` at the repository root. Running
-from a source checkout finds them automatically; packaged builds install them to
-`<prefix>/share/wallpaper-hub/we-assets` (for example `/usr/share/wallpaper-hub/we-assets`).
-`WE_ASSETS_DIR` remains an optional override for development/testing and is ignored when
-the path does not exist.
+Official Wallpaper Engine built-in assets are **not stored in this repository or
+bundled in packages**. For scenes that reference engine shaders/models, install
+Wallpaper Engine through Steam or point `WE_ASSETS_DIR` at an `assets/` directory.
+By default the renderer scans native Steam (`~/.steam/steam`, `~/.local/share/Steam`,
+`~/Steam`), Flatpak Steam and Snap Steam roots plus libraries listed in their
+`libraryfolders.vdf` for `steamapps/common/wallpaper_engine/assets`. A non-existent
+`WE_ASSETS_DIR` is ignored and auto-detection continues.
 
 The crates are independent (each has its own `Cargo.lock`), so build them one at a time as
 shown above; there is no workspace-level `Cargo.toml` that would unify them.

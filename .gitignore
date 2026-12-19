@@ -3,8 +3,9 @@ target/
 **/target/
 
 # Workshop/extracted wallpaper content is normally not committed.
-# (Official built-in engine assets under we-assets/ are intentionally bundled;
-#  see we-assets/README.md and THIRD_PARTY_NOTICES.md.)
+# Wallpaper Engine official built-in assets are user-supplied (auto-detected from
+# the user's Steam installation) and are never bundled/tracked in this repository.
+we-assets/
 *.pkg
 *.tex
 *.mdl
@@ -44,9 +45,3 @@ __pycache__/
 .env
 *.local
 dist/
-
-# Bundled official Wallpaper Engine built-in assets (intentionally tracked)
-!we-assets/**
-!we-assets/**/*
-# Large upstream AI datasets are excluded from git/package (renderer does not read them)
-we-assets/datasets/

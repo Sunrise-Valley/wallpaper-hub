@@ -2,6 +2,24 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
+## 已完成（包含在 v1.1.8）
+
+- 移除内置官方资产，改为自动检测 Steam 目录：仓库与安装包不再携带 `we-assets/`
+  （约 94 MB），渲染器按 `WE_ASSETS_DIR`（存在才生效）→ 原生 Steam → Flatpak/Snap
+  Steam → `libraryfolders.vdf` 额外库的顺序查找
+  `steamapps/common/wallpaper_engine/assets`；缺失 shader 提示安装 Wallpaper Engine
+  或配置 `WE_ASSETS_DIR`；新增 6 条 resolver 单测。中英文 README、官网、AppStream、
+  deb 描述、man page、systemd 注释、`THIRD_PARTY_NOTICES.md`、`packaging/copyright`
+  及文档均显著标注不包含官方资产。
+- 多屏主屏切换优化：只重启旧主屏与新主屏 worker，副屏 worker 保持运行；新增单测。
+- **发布准备（2026-12-20）**：版本号升至 `1.1.8`，CHANGELOG 归入
+  `[1.1.8] - 2026-12-20`；三套 deb 已构建并通过校验（Debian 13
+  `35143e1a…`、Kubuntu 24.04 `aac11fd5…`、forky-cosmic `7c5bdbad…`，见
+  `dist/SHA256SUMS-1.1.8` 与 `dist/release-notes-1.1.8.md`）；测试：
+  `we-scene` 45、`we-scene-render` 344、`we-native` 120、`wallpaper-hub` 239
+  passed / 5 ignored。三个包均确认不含 `we-assets` 路径，且包含 Steam 自动检测
+  字符串与缺失提示。
+
 ## 已完成（包含在 v1.1.7）
 
 - 多显示器支持：supervisor + 每输出独立 worker，支持复制到全部或逐屏独立壁纸、

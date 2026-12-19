@@ -45,12 +45,6 @@ for tool in cargo dpkg-deb dpkg-shlibdeps strip; do
   command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 1; }
 done
 
-ASSETS_SRC="$ROOT/we-assets"
-[[ -d "$ASSETS_SRC/shaders" ]] || {
-  echo "missing bundled Wallpaper Engine assets: $ASSETS_SRC/shaders" >&2
-  exit 1
-}
-
 # ---------------------------------------------------------------- build ----
 if [[ $BUILD == 1 ]]; then
   # --offline keeps the build hermetic when the registry cache is warm; fall back
@@ -86,7 +80,6 @@ mkdir -p \
   "$STAGE/usr/share/metainfo" \
   "$STAGE/usr/share/icons/hicolor/scalable/apps" \
   "$STAGE/usr/share/man/man1" \
-  "$STAGE/usr/share/wallpaper-hub" \
   "$STAGE/usr/share/doc/$PKG"
 
 # Binaries: copy then strip so the debug/symbol payload of the UI (≈50 MB
@@ -123,13 +116,8 @@ install -m 0644 crates/wallpaper-hub/resources/app.metainfo.xml \
 install -m 0644 crates/wallpaper-hub/resources/icons/hicolor/scalable/apps/icon.svg \
   "$STAGE/usr/share/icons/hicolor/scalable/apps/io.github.sunrise_valley.wallpaper_hub.svg"
 
-# Bundled official Wallpaper Engine built-in assets (shaders/models/effects/...).
-# Installed at /usr/share/wallpaper-hub/we-assets; the renderer discovers them
-# automatically relative to /usr/bin/we-native.
-log "installing bundled we-assets ($(du -sh "$ASSETS_SRC" | cut -f1))"
-install -d "$STAGE/usr/share/wallpaper-hub/we-assets"
-cp -a "$ASSETS_SRC/." "$STAGE/usr/share/wallpaper-hub/we-assets/"
-chmod -R u+rwX,go+rX,go-w "$STAGE/usr/share/wallpaper-hub/we-assets"
+# Official Wallpaper Engine assets are NOT bundled: the renderer auto-detects the
+# user's own Steam installation (steamapps/common/wallpaper_engine/assets).
 
 # AppStream is what software centers read. Validate when the tool is available;
 # do not make the build depend on it (release rootfs images may not ship it).
@@ -203,10 +191,9 @@ EXTRA_DEPS="libegl1, libvulkan1, python3"
 
 # Recommend, do not depend: video wallpapers need ffmpeg and the UI's wgpu path
 # needs a Vulkan driver, but neither is required to play scene wallpapers.
-# No Steam relation of any kind: the engine reads plain directories on disk
-# (library roots, default ~/Pictures/Wallpapers) and only *optionally* looks at a Steam
-# workshop directory if one already exists. Suggesting the Steam client here
-# would tell users they need it, which they do not.
+# Steam is not a package dependency: self-contained scenes and local libraries
+# work without it. If the user owns Wallpaper Engine on Steam, the renderer
+# auto-detects its assets directory for scenes that reference engine shaders/models.
 RECOMMENDS="ffmpeg, mesa-vulkan-drivers"
 
 INSTALLED_SIZE="$(du -sk --exclude=DEBIAN "$STAGE" | cut -f1)"
@@ -228,6 +215,11 @@ Description: native Wallpaper Engine scene wallpaper engine for Wayland
  wlr-layer-shell background layer, one surface per output. No Wine, no Electron,
  no WebView, no CEF.
  .
+ Official Wallpaper Engine built-in assets are not bundled. Scenes that
+ reference engine shaders/models require a locally installed Wallpaper Engine
+ (Steam); the renderer locates it automatically in Steam libraries (native,
+ Flatpak or Snap) or via WE_ASSETS_DIR.
+ .
  The package ships two binaries: we-native, the layer-shell kernel that draws the
  wallpaper and owns the control plane, and wallpaper-hub, the COSMIC front-end
  for browsing, applying and tuning wallpapers. Both run as systemd user units
@@ -235,7 +227,9 @@ Description: native Wallpaper Engine scene wallpaper engine for Wayland
  .
  Video wallpapers decode through ffmpeg, hence the Recommends. Wallpapers are
  read from plain directories on disk (library roots, default ~/Pictures/Wallpapers);
- Steam is not required and not suggested.
+ self-contained scenes play without Steam, while scenes using Wallpaper Engine
+ built-in assets need a local Steam installation of Wallpaper Engine or
+ WE_ASSETS_DIR.
 EOF
 
 # ----------------------------------------------------------- timestamps ----

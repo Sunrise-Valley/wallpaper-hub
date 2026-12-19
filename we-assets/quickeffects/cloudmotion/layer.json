@@ -1,7 +1,0 @@
-{
-	"image" : "models/quickeffects/skytexture.json",
-	"clampuvs" : false,
-	"clampv" : true,
-	"name" : "Sky",
-	"visible" : false
-}

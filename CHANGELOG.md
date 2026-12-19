@@ -4,7 +4,26 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.1.8] - 2026-12-20
+
+### Changed — 移除内置官方资产，改为自动检测 Steam 目录
+
+* 仓库与安装包不再携带 Wallpaper Engine 官方内置资产（`we-assets/` 已移除；
+  `packaging/build-deb.sh` 不再打包）。引用引擎内置 shader/model 的场景现在需要
+  用户本机已通过 Steam 安装 Wallpaper Engine（app 431960）。
+* 渲染器自动检测 `WE_ASSETS_DIR`（显式覆盖，存在才生效）→ 原生 Steam
+  （`~/.local/share/Steam`、`~/.steam/steam`、`~/.steam/root`、`~/Steam`）→
+  Flatpak Steam（`~/.var/app/com.valvesoftware.Steam/...`）→ Snap Steam，并解析
+  `steamapps/libraryfolders.vdf` / `config/libraryfolders.vdf` 里的额外库路径
+  （兼容新版 `"path"` 与旧版数字键格式），查找
+  `steamapps/common/wallpaper_engine/assets`。
+* 缺失 shader 时的错误信息会明确提示安装 Wallpaper Engine 或配置 `WE_ASSETS_DIR`；
+  新增 6 条 resolver 单测（显式覆盖、失效回退、VDF 额外库、Flatpak/Snap、旧版 VDF
+  转义、缺失路径）。
+* README 中英文、官网中英文、AppStream、deb 描述、man page、systemd unit 注释、
+  `THIRD_PARTY_NOTICES.md`、`packaging/copyright` 与 `docs/PACKAGING.md` /
+  `BUILDING.md` / `COMPATIBILITY.md` 均显著标注「不包含官方资产、需本机 Steam
+  安装的 Wallpaper Engine 提供」及自动检测规则。
 
 ### Changed — 多屏主屏切换
 
@@ -970,6 +989,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[1.1.8]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.7...v1.1.8
 [1.1.7]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.4...v1.1.5

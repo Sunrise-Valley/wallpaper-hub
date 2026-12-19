@@ -68,6 +68,13 @@ live wallpaper feature as unsupported.
   configuration or relogin is needed. KWin denies restricted interfaces to sandboxed
   clients (for example Flatpak), so KDE occlusion sleep is not available inside a
   sandbox.
+- Wallpaper Engine official built-in assets are not bundled. Scenes that reference
+  engine shaders/models require Wallpaper Engine to be installed through Steam; the
+  renderer auto-detects native Steam (`~/.steam/steam`, `~/.local/share/Steam`,
+  `~/Steam`), Flatpak/Snap Steam roots, and additional libraries from
+  `libraryfolders.vdf`. `WE_ASSETS_DIR` can point to an `assets/` directory explicitly.
+  Without those assets, only scenes that self-contain their shaders/models render
+  completely.
 - Multi-output occlusion sleep matches each window to its output: wlroots reports the
   outputs a toplevel occupies, KDE matches the window's absolute geometry against
   output logical rectangles, and COSMIC uses the geometry event's output. KWin's

@@ -24,6 +24,7 @@
       <li>Puppet animation, effect chains, masks, linked layers and text objects</li>
       <li>Video and image wallpapers through ffmpeg, with optional VAAPI zero-copy</li>
       <li>Steam Workshop download using the user's own account, without SteamCMD</li>
+      <li>Reads Wallpaper Engine built-in assets from a local Steam installation; official assets are not bundled</li>
     </ul>
   </description>
   <launchable type="desktop-id">io.github.sunrise_valley.wallpaper_hub.desktop</launchable>
@@ -50,6 +51,9 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.1.8" date="2026-12-20">
+      <url type="details">https://github.com/Sunrise-Valley/wallpaper-hub/releases/tag/v1.1.8</url>
+    </release>
     <release version="1.1.7" date="2026-12-19">
       <url type="details">https://github.com/Sunrise-Valley/wallpaper-hub/releases/tag/v1.1.7</url>
     </release>

@@ -26,6 +26,7 @@ pub mod shader;
 pub mod text;
 pub mod video;
 mod videotex;
+mod assets;
 
 pub mod audio;
 pub mod particles;
@@ -4623,56 +4624,23 @@ fn cap_texture(img: image::RgbaImage, cap: u32, what: &str) -> image::RgbaImage 
 }
 
 impl SceneRenderer {
-    /// Built-in Wallpaper Engine assets (shaders/models/effects/...) referenced by
-    /// scenes that do not pack them into `scene.pkg`.
+    /// 用户自己的 Wallpaper Engine 内置资产（shaders/models/effects/...）。
     ///
-    /// Resolution order:
-    /// 1. `WE_ASSETS_DIR` if set **and** it is an existing directory (dev override;
-    ///    a stale/missing value is ignored so packaged assets still work);
-    /// 2. `<prefix>/share/wallpaper-hub/we-assets` relative to the executable
-    ///    (`/usr/bin/we-native` → `/usr/share/wallpaper-hub/we-assets`, and the
-    ///    same layout inside a Flatpak prefix);
-    /// 3. `we-assets/` at the source checkout root (development/test builds);
-    /// 4. `/usr/share/wallpaper-hub/we-assets`.
+    /// 本仓库与安装包**不包含**官方资产；引用引擎内置资产的场景需要本机已通过
+    /// Steam 安装 Wallpaper Engine（app 431960）。查找顺序：
+    /// 1. `WE_ASSETS_DIR`（存在且是目录时生效：开发/特殊安装的手动覆盖）；
+    /// 2. 自动扫描本机 Steam 目录（原生 / Flatpak / Snap）及其
+    ///    `libraryfolders.vdf` 中的额外库，查找
+    ///    `steamapps/common/wallpaper_engine/assets`。
     pub fn external_assets() -> PathBuf {
         let explicit = std::env::var_os("WE_ASSETS_DIR").map(PathBuf::from);
-        let exe = std::env::current_exe().ok();
-        Self::resolve_external_assets(
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+        assets::resolve_external_assets(
             explicit.as_deref(),
-            exe.as_deref(),
-            Path::new(env!("CARGO_MANIFEST_DIR")),
+            home.as_deref(),
+            xdg_data_home.as_deref(),
         )
-    }
-
-    fn resolve_external_assets(
-        explicit: Option<&Path>,
-        exe: Option<&Path>,
-        manifest_dir: &Path,
-    ) -> PathBuf {
-        if let Some(p) = explicit {
-            if p.is_dir() {
-                return p.to_path_buf();
-            }
-        }
-        if let Some(exe) = exe {
-            if let Some(prefix) = exe.parent().and_then(|bin| bin.parent()) {
-                let p = prefix.join("share/wallpaper-hub/we-assets");
-                if p.is_dir() {
-                    return p;
-                }
-            }
-        }
-        let dev = manifest_dir.join("../../we-assets");
-        if dev.is_dir() {
-            return dev;
-        }
-        let system = Path::new("/usr/share/wallpaper-hub/we-assets");
-        if system.is_dir() {
-            return system.to_path_buf();
-        }
-        explicit
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("/nonexistent/wallpaper-hub-assets"))
     }
 
     pub fn open(dir: &Path, w: u32, h: u32) -> Result<SceneRenderer, String> {
@@ -21065,60 +21033,3 @@ mod material_color_tests {
     }
 }
 
-#[cfg(test)]
-mod external_assets_tests {
-    use super::*;
-
-    fn tmp(tag: &str) -> PathBuf {
-        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/test-tmp")
-            .join(format!(
-                "assets-{tag}-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-        std::fs::create_dir_all(&p).unwrap();
-        p
-    }
-
-    #[test]
-    fn existing_explicit_dir_wins() {
-        let root = tmp("explicit");
-        let explicit = root.join("override");
-        let prefix_assets = root.join("prefix/share/wallpaper-hub/we-assets");
-        std::fs::create_dir_all(&explicit).unwrap();
-        std::fs::create_dir_all(&prefix_assets).unwrap();
-        let exe = root.join("prefix/bin/we-native");
-        let got = SceneRenderer::resolve_external_assets(
-            Some(&explicit),
-            Some(&exe),
-            &root.join("crates/we-scene-render"),
-        );
-        assert_eq!(got, explicit);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn stale_explicit_dir_falls_back_to_packaged_prefix() {
-        let root = tmp("stale");
-        let prefix_assets = root.join("prefix/share/wallpaper-hub/we-assets");
-        std::fs::create_dir_all(&prefix_assets).unwrap();
-        let exe = root.join("prefix/bin/we-native");
-        let got = SceneRenderer::resolve_external_assets(
-            Some(&root.join("does-not-exist")),
-            Some(&exe),
-            &root.join("crates/we-scene-render"),
-        );
-        assert_eq!(got, prefix_assets);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn repo_checkout_assets_are_present() {
-        let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../we-assets");
-        assert!(dev.join("shaders/genericimage2.vert").is_file());
-    }
-}

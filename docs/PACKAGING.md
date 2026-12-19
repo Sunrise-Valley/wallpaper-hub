@@ -19,10 +19,11 @@ is added when the three files are collected for a release.
 - `/usr/bin/we-ctl` — control-plane CLI (Python 3).
 - `/usr/lib/systemd/user/wallpaper-hub.service` and
   `wallpaper-native-kernel.service`.
-- `/usr/share/wallpaper-hub/we-assets/` — bundled official Wallpaper Engine built-in
-  assets (shaders, effects, materials, models, fonts; upstream datasets excluded) so scenes that
-  reference engine shaders/models work out of the box. These files are proprietary to
-  Wallpaper Engine and are not MIT-licensed; see `we-assets/README.md` and
+- **No Wallpaper Engine assets are bundled.** Scenes that reference engine built-in
+  shaders/models read them at runtime from the user's own Wallpaper Engine installation
+  under Steam (auto-detected in native/Flatpak/Snap Steam roots and
+  `libraryfolders.vdf` extra libraries, or via `WE_ASSETS_DIR`). Those assets remain
+  proprietary to Wallpaper Engine and are not MIT-licensed; see
   `THIRD_PARTY_NOTICES.md`.
 - desktop entry, hidden `wallpaper-hub-kernel.desktop`
   (`Exec=/usr/bin/we-native`, `X-KDE-Wayland-Interfaces=org_kde_plasma_window_management`

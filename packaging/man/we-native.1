@@ -1,4 +1,4 @@
-.TH WE-NATIVE 1 "2026-12-19" "wallpaper-hub 1.1.7" "User Commands"
+.TH WE-NATIVE 1 "2026-12-20" "wallpaper-hub 1.1.8" "User Commands"
 .SH NAME
 we-native \- native Wayland layer-shell wallpaper kernel
 .SH SYNOPSIS
@@ -79,10 +79,14 @@ Colon-separated wallpaper library roots. Overrides the state file written by the
 UI.
 .TP
 .B WE_ASSETS_DIR
-Optional override for the built-in Wallpaper Engine asset directory used by
-scenes that reference engine shaders or models. Bundled assets at
-/usr/share/wallpaper-hub/we-assets are used automatically; a non-existent
-override path is ignored.
+Optional override for the Wallpaper Engine asset directory used by scenes that
+reference engine shaders or models. Wallpaper Engine built-in assets are not
+bundled; by default the kernel scans standard Steam roots (native, Flatpak and
+Snap) plus libraries listed in
+.IR libraryfolders.vdf
+for
+.IR steamapps/common/wallpaper_engine/assets .
+A non-existent override path is ignored.
 .TP
 .B XDG_RUNTIME_DIR
 Location of the control socket.

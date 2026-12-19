@@ -26,11 +26,21 @@ WebView.**
 - Optional workshop downloads: Steam Mobile App QR login, quarantine and structural
   validation before import.
 
+> [!IMPORTANT]
+> **Wallpaper Engine official built-in assets are not bundled in this repository or
+> its packages.** Scenes that reference engine built-in shaders/models require
+> Wallpaper Engine to be installed locally through Steam. The renderer automatically
+> scans native Steam, Flatpak Steam, Snap Steam and extra libraries listed in
+> `libraryfolders.vdf` for `steamapps/common/wallpaper_engine/assets`; set
+> `WE_ASSETS_DIR` to override. Without Wallpaper Engine, scenes that pack all their
+> shaders/models inside `scene.pkg` still render; scenes referencing built-in assets
+> skip those effects/materials.
+
 <p align="center">
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub main window: installed wallpapers with details and properties">
 </p>
 
-**Version:** 1.1.7 ·
+**Version:** 1.1.8 ·
 [Website](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -73,12 +83,12 @@ Pick the package for your distribution (**not interchangeable**), from
 
 | System | Package | Dependencies |
 |---|---|---|
-| Debian 13 | `wallpaper-hub_1.1.7_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
-| Kubuntu 24.04 | `wallpaper-hub_1.1.7_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
-| Debian forky/sid (COSMIC test environment) | `wallpaper-hub_1.1.7_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
+| Debian 13 | `wallpaper-hub_1.1.8_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
+| Kubuntu 24.04 | `wallpaper-hub_1.1.8_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
+| Debian forky/sid (COSMIC test environment) | `wallpaper-hub_1.1.8_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.7_amd64_debian13.deb
+sudo apt install ./wallpaper-hub_1.1.8_amd64_debian13.deb
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
@@ -147,12 +157,14 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
   paces and sleep-gates independently; spanning a single wallpaper across screens and
   per-screen property overrides are not implemented yet, and scene/video audio plays
   from the primary output only.
-- Some scenes reference built-in shaders/models. The official built-in assets are
-  bundled in this repository under `we-assets/` and installed to
-  `/usr/share/wallpaper-hub/we-assets/`; the renderer finds them automatically
-  relative to the executable prefix, so **no `WE_ASSETS_DIR` setup is required**
-  (the variable is only a development/debug override and a non-existent path is
-  ignored). Shaders/models inside `scene.pkg` always take precedence.
+- Some scenes reference built-in shaders/models. Official Wallpaper Engine built-in
+  assets are **not bundled** in this repository or its packages: they are read at
+  runtime from a locally installed Wallpaper Engine (Steam app 431960). The renderer
+  automatically scans native, Flatpak and Snap Steam roots plus extra libraries in
+  `libraryfolders.vdf` for `steamapps/common/wallpaper_engine/assets`; `WE_ASSETS_DIR`
+  can override the directory. Without Wallpaper Engine installed, only scenes that
+  pack their shaders/models inside `scene.pkg` render completely. Shaders/models inside
+  `scene.pkg` always take precedence.
 - Workshop scenes normally bundle materials they reference from other items inside
   `scene.pkg`; if something is genuinely missing, the Downloads page and the
   wallpaper's property page offer a download shortcut for the referenced item. Nothing
@@ -165,14 +177,12 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
 
 ## Legal
 
-The project source code is licensed under MIT. The repository's `we-assets/`
-directory (installed to `/usr/share/wallpaper-hub/we-assets/` in packages) contains
-official Wallpaper Engine built-in assets downloaded from Wallpaper Engine (shaders,
-effects, materials, models, fonts, etc.; the upstream `datasets/` AI models are
-excluded) solely to render scenes that
-reference engine built-in shaders/models. Those assets remain the property of their
-respective rights holders and are **not covered by the MIT license**; see
-`we-assets/README.md` and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The project source code is licensed under MIT. Official Wallpaper Engine built-in
+assets (shaders, effects, materials, models, fonts, etc.) are **not included** in
+this repository or in its packages: scenes that reference them read them at runtime
+from the user's own Wallpaper Engine installation under Steam (or `WE_ASSETS_DIR`).
+Those assets remain the property of their respective rights holders and are **not
+covered by the MIT license**; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 Wallpaper Engine is a trademark of its owner and this project is not affiliated with
 Valve or Wallpaper Engine. Wallpapers are supplied by you; use only content you have
 the right to use. Format knowledge comes from public data files and independent

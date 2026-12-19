@@ -1,9 +1,0 @@
-{
-	"passes": [{
-		"shader": "compilerbackdrop",
-		"cullmode" : "nocull",
-		"depthtest": "disabled",
-		"depthwrite": "disabled",
-		"blending": "translucent"
-	}]
-}
