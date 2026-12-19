@@ -103,7 +103,8 @@ systemctl --user enable --now wallpaper-hub.service
   `we-ctl unassign` 取消逐屏绑定。
 - 关闭主窗口后应用留在托盘；托盘「退出」才会停止内核。
 - 下载只接受 scene / video / image；`application` / `web`、脚本、压缩包、符号链接
-  和可执行文件会在导入前被拒绝。
+  和可执行文件会在导入前被拒绝。工坊详情页可自行勾选「同时订阅到 Steam 创意工坊」
+  （默认不勾选，下载不会自动修改账号订阅列表）。
 
 ## 功能
 

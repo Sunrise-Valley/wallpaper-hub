@@ -269,6 +269,10 @@ pub struct AppModel {
     steam_login: Option<SteamLoginState>,
     /// 登录完成后要自动开始下载的工坊条目（id + 类型；扫码期间连点的都排进来）。
     pending_downloads: Vec<(String, steam::DownloadKind)>,
+    /// 登录完成后要执行的订阅操作（id, 是否订阅）
+    pending_subscriptions: Vec<(String, bool)>,
+    /// 本次会话已知的工坊订阅状态（id → true 已订阅 / false 未订阅；缺省未知）
+    subscribed: HashMap<String, bool>,
     /// 设置页当前分类（0 性能 / 1 通用 / 2 音频 / 3 指针）
     settings_tab: usize,
     /// 只给截图用：属性面板开在**底部**（`--panel-bottom`）—— 本机没有输入模拟工具，
@@ -508,6 +512,8 @@ pub enum Message {
     SteamDownload(String),
     /// 下载一个缺失的跨工坊依赖（允许纯素材包，安全检查不变）
     SteamDownloadDependency(String),
+    /// 用户主动订阅/取消订阅工坊条目（独立于下载，不自动勾选）
+    SteamSubscribeToggle(String),
     /// 暂不处理一个依赖：只收起下载页的树形行，属性页仍然显示下载入口
     DismissDependency { parent: String, dep: String },
     /// 取消一条正在下载的工坊壁纸
@@ -1206,6 +1212,8 @@ impl cosmic::Application for AppModel {
             steam_account: steam::saved_account(),
             steam_login: None,
             pending_downloads: Vec::new(),
+            pending_subscriptions: Vec::new(),
+            subscribed: HashMap::new(),
             // --settings-tab <0..3>：只给截图/验收用（0 性能 / 1 通用 / 2 音频 / 3 指针）
             settings_tab: args
                 .iter()
@@ -2891,6 +2899,12 @@ impl cosmic::Application for AppModel {
                     self.error = Some(e);
                 }
             }
+            Message::SteamSubscribeToggle(id) => {
+                let want = !self.subscribed.get(&id).copied().unwrap_or(false);
+                if let Err(e) = self.steam_request_subscribe(id, want) {
+                    self.error = Some(e);
+                }
+            }
             Message::DismissDependency { parent, dep } => {
                 self.pending_deps
                     .retain(|p| !(p.parent_id == parent && p.dep_id == dep));
@@ -2907,12 +2921,15 @@ impl cosmic::Application for AppModel {
             }
             Message::SteamLogin => {
                 self.pending_downloads.clear();
+                self.pending_subscriptions.clear();
                 if let Err(e) = self.steam_begin_login() {
                     self.error = Some(e);
                 }
             }
             Message::SteamLogout => {
                 self.pending_downloads.clear();
+                self.pending_subscriptions.clear();
+                self.subscribed.clear();
                 // 退出登录前先取消正在跑的任务：它们各自持有会话，继续下载没有意义。
                 for d in &self.downloads {
                     steam::cancel_download(&d.id);
@@ -2945,6 +2962,12 @@ impl cosmic::Application for AppModel {
                     self.steam_login = None;
                     self.steam_note = Some(format!("Steam 登录成功：{account}"));
                     self.error = None;
+                    let pending_subs = std::mem::take(&mut self.pending_subscriptions);
+                    for (id, want) in pending_subs {
+                        if let Err(e) = self.steam_begin_subscribe(id, want) {
+                            self.error = Some(e);
+                        }
+                    }
                     let pending = std::mem::take(&mut self.pending_downloads);
                     for (id, kind) in pending {
                         if let Err(e) = self.steam_begin_download_kind(id, kind) {
@@ -2956,6 +2979,7 @@ impl cosmic::Application for AppModel {
                     eprintln!("[steam] 扫码登录失败：{error}");
                     self.steam_login = None;
                     self.pending_downloads.clear();
+                    self.pending_subscriptions.clear();
                     self.error = Some(format!("Steam 扫码登录失败：{error}"));
                 }
                 steam::Event::Phase { id, phase } => {
@@ -3063,6 +3087,20 @@ impl cosmic::Application for AppModel {
                     eprintln!("[steam] 下载 {id} 已取消");
                     self.finish_download(&id, DownloadOutcome::Cancelled, String::new());
                     self.steam_note = Some(format!("已取消下载：{id}"));
+                }
+                steam::Event::SubscribeDone { id, subscribed } => {
+                    self.subscribed.insert(id.clone(), subscribed);
+                    eprintln!("[steam] 工坊 {id} 订阅状态 → {subscribed}");
+                    self.steam_note = Some(if subscribed {
+                        format!("已订阅工坊作品 {id}（可在工坊页取消订阅）")
+                    } else {
+                        format!("已取消订阅工坊作品 {id}")
+                    });
+                    self.error = None;
+                }
+                steam::Event::SubscribeFailed { id, error } => {
+                    eprintln!("[steam] 工坊 {id} 订阅操作失败：{error}");
+                    self.error = Some(format!("工坊 {id} 订阅操作失败：{error}"));
                 }
             },
 
@@ -4276,6 +4314,38 @@ impl AppModel {
             },
         );
         self.download_history.truncate(20);
+    }
+
+    /// 用户点订阅/取消订阅：未登录就排队扫码（和下载队列分开，互不自动触发）。
+    fn steam_request_subscribe(&mut self, id: String, want: bool) -> Result<(), String> {
+        if self.steam_login.is_some() || !steam::has_token() {
+            let entry = (id.clone(), want);
+            if !self.pending_subscriptions.contains(&entry) {
+                self.pending_subscriptions.push(entry.clone());
+            }
+            if self.steam_login.is_none()
+                && let Err(e) = self.steam_begin_login()
+            {
+                self.pending_subscriptions.retain(|p| p != &entry);
+                return Err(e);
+            }
+            self.steam_note = Some("已加入订阅队列，扫码登录完成后自动执行".into());
+            return Ok(());
+        }
+        self.steam_begin_subscribe(id, want)
+    }
+
+    fn steam_begin_subscribe(&mut self, id: String, want: bool) -> Result<(), String> {
+        if !steam::has_token() {
+            return Err("还没登录 Steam：先扫码登录一次".into());
+        }
+        steam::start_subscribe(&id, want)?;
+        self.steam_note = Some(if want {
+            format!("正在订阅工坊作品 {id}…")
+        } else {
+            format!("正在取消订阅工坊作品 {id}…")
+        });
+        Ok(())
     }
 
     /// 用户点下载（普通壁纸或依赖）：负责登录排队、标题和下载状态。
@@ -6671,6 +6741,26 @@ impl AppModel {
                 .align_x(Horizontal::Center),
         );
         col = col.push(widget::container(chips).width(Length::Fill).align_x(Horizontal::Center));
+
+        // 用户主动选择：是否把这条同时订阅到 Steam 创意工坊（默认不订阅）。
+        let sub_on = self.subscribed.get(&id).copied().unwrap_or(false);
+        let sub_row = widget::row::with_capacity(2)
+            .spacing(6.0)
+            .align_y(Alignment::Center)
+            .push(we_ui::checkbox(
+                sub_on,
+                Message::SteamSubscribeToggle(id.clone()),
+            ))
+            .push(we_ui::label(
+                if sub_on {
+                    "已订阅到 Steam 创意工坊（点击可取消订阅）"
+                } else {
+                    "同时订阅到 Steam 创意工坊（可选，会修改账号订阅列表）"
+                },
+                11.0,
+                we_ui::ink_text(),
+            ));
+        col = col.push(sub_row);
 
         // 下载：手机 App 扫码登录 Steam（不输入密码、不启动 Steam 客户端）。
         // `application` / `web` 类型连下载都不发起 —— 自研内核不支持，而且这类内容

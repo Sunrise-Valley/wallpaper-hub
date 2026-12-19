@@ -115,7 +115,9 @@ For other distributions or local changes, see [Building](docs/BUILDING.md), or r
 - Closing the main window keeps the app in the tray; the kernel stops only on
   tray → Quit.
 - Downloads accept scene / video / image only. `application` / `web`, scripts, archives,
-  symlinks and executables are rejected before import.
+  symlinks and executables are rejected before import. The workshop detail panel offers an
+  opt-in "Also subscribe on Steam Workshop" checkbox (unchecked by default; downloads never
+  change your subscription list automatically).
 
 ## Features
 

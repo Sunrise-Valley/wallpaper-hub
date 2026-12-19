@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### Added — 工坊页可选订阅
+
+* 工坊详情页下载入口旁新增「同时订阅到 Steam 创意工坊」复选项：**默认不勾选**，下载不会自动订阅；用户主动点击才调用 Steam 原生协议 `PublishedFile.Subscribe#1` / `Unsubscribe#1`。
+* 未登录时点击订阅会进入扫码登录队列，登录完成后执行；订阅状态按会话显示（已订阅可点击取消订阅）；失败信息明确显示。
+
 ### Changed — 内置私有 FFmpeg 运行时与单一通用 deb
 
 * 安装包不再依赖系统 `ffmpeg`/`libav*`：`packaging/ffmpeg/Dockerfile` 在 Ubuntu 24.04（glibc 2.39）中从固定版本 FFmpeg 8.0.1 源码构建 LGPL 私有运行时（关闭 GPL/nonfree/network，启用 VAAPI），输出 `include/`、`lib/`、`bin/ffmpeg`、`bin/ffprobe` 与许可文本；所有私有库/工具带 `RUNPATH=$ORIGIN`。

@@ -112,6 +112,9 @@ pub enum Event {
     },
     Failed { id: String, error: String },
     Cancelled { id: String },
+    /// 工坊订阅/取消订阅完成（用户主动点击；下载不会自动订阅）
+    SubscribeDone { id: String, subscribed: bool },
+    SubscribeFailed { id: String, error: String },
 }
 
 /// 登录任务同一时刻只允许一个：二维码只有一张，界面也只有一个登录状态。
@@ -163,6 +166,13 @@ impl From<String> for DownloadError {
 impl From<&str> for DownloadError {
     fn from(s: &str) -> Self {
         Self::Msg(s.to_string())
+    }
+}
+
+fn download_error_text(e: DownloadError) -> String {
+    match e {
+        DownloadError::Cancelled => "已取消".to_string(),
+        DownloadError::Msg(s) => s,
     }
 }
 
@@ -426,6 +436,86 @@ pub fn cancel_download(id: &str) -> bool {
 /// 允许多个条目同时下载（上限 [`MAX_CONCURRENT_DOWNLOADS`]）：每个任务有独立的
 /// 取消标志和自己的隔离目录，一个很大的视频壁纸不会再堵住其它下载。
 /// `kind=Dependency` 只放宽“必须能直接播放”这一条，安全检查完全不变。
+/// 订阅/取消订阅一个工坊条目（用户主动选择；不随下载自动发生）。
+pub fn start_subscribe(id: &str, subscribe: bool) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err(format!("工坊 id 不合法：{id:?}"));
+    }
+    if load_token().is_none() {
+        return Err("还没登录 Steam：先扫码登录一次".into());
+    }
+    let id = id.to_string();
+    let tx = TX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or_else(|| "Steam 事件通道还没就绪".to_string())?;
+    std::thread::Builder::new()
+        .name(format!("steam-sub-{id}"))
+        .spawn(move || match subscribe_blocking(&id, subscribe) {
+            Ok(()) => {
+                let _ = tx.send(Event::SubscribeDone {
+                    id,
+                    subscribed: subscribe,
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(Event::SubscribeFailed { id, error: e });
+            }
+        })
+        .map_err(|e| format!("起订阅线程失败：{e}"))?;
+    Ok(())
+}
+
+fn subscribe_blocking(id: &str, subscribe: bool) -> Result<(), String> {
+    let saved = load_token().ok_or_else(|| "还没登录 Steam：先扫码登录一次".to_string())?;
+    let id_num: u64 = id.parse().map_err(|_| format!("工坊 id 不合法：{id:?}"))?;
+    let rt = runtime()?;
+    rt.block_on(async {
+        let _login_gate = LOGIN_GATE.lock().unwrap_or_else(|e| e.into_inner());
+        let client = timed("Steam 登录", METADATA_TIMEOUT, async {
+            LoginBuilder::new()
+                .device_name("wallpaper-hub")
+                .with_refresh_token(saved.account, saved.refresh_token)
+                .login()
+                .await
+                .map_err(|e| format!("Steam 登录态失效（请重新扫码登录）：{e}"))
+        })
+        .await.map_err(download_error_text)?;
+        if subscribe {
+            let req = steamroom::generated::CPublishedFileSubscribeRequest {
+                publishedfileid: Some(id_num),
+                list_type: Some(0),
+                appid: Some(APPID as i32),
+                notify_client: Some(false),
+                include_dependencies: Some(false),
+            };
+            timed("订阅工坊条目", METADATA_TIMEOUT, async {
+                client
+                    .call_service_method("PublishedFile.Subscribe#1", &req.encode_to_vec())
+                    .await
+                    .map_err(|e| format!("订阅失败：{e}"))
+            })
+            .await.map_err(download_error_text)?;
+        } else {
+            let req = steamroom::generated::CPublishedFileUnsubscribeRequest {
+                publishedfileid: Some(id_num),
+                list_type: Some(0),
+                appid: Some(APPID as i32),
+                notify_client: Some(false),
+            };
+            timed("取消订阅工坊条目", METADATA_TIMEOUT, async {
+                client
+                    .call_service_method("PublishedFile.Unsubscribe#1", &req.encode_to_vec())
+                    .await
+                    .map_err(|e| format!("取消订阅失败：{e}"))
+            })
+            .await.map_err(download_error_text)?;
+        }
+        Ok::<(), String>(())
+    })
+}
+
 pub fn start_download(
     id: String,
     target_root: PathBuf,
