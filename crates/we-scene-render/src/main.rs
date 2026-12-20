@@ -62,6 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("          WE_PROFILE_PASSES=1  逐趟 GL_TIME_ELAPSED（异步，不夹流水）→ 按 ms/帧降序打表");
         eprintln!("                              配 WE_PROFILE_OUT=<tsv> 落盘；报表含每帧全屏趟数");
         eprintln!("          WE_VIDEO_TEX=0       关闭 .tex 内嵌 MP4 视频贴图（回退为跳过该层；默认开）");
+        eprintln!("          WE_VTEX_HW=0         .tex 内嵌 MP4 不用 VAAPI 硬解（强制软件解码，A/B 用）");
         eprintln!("          WE_PERF_SCISSOR=1    逐趟剪到该 RT 的内容包围盒（**输出逐字节不变**）");
         eprintln!("          WE_PERF_SCISSOR_PAD=0.03  剪裁 padding（占短边比例；另有 96px 固定余量）");
         eprintln!("          WE_PERF_MASK_SCALE=0.75   遮罩烘焙缓冲边长系数（1.0=不缩）");

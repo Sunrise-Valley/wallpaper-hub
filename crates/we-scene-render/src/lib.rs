@@ -3172,6 +3172,38 @@ impl ParticleFollow {
     }
 }
 
+/// 粒子方向空间的小工具：欧拉角（弧度，Rz·Ry·Rx，行主序 3×3）。
+fn particle_rot_m3(ang: [f32; 3]) -> [f32; 9] {
+    let (sz, cz) = ang[2].sin_cos();
+    let (sy, cy) = ang[1].sin_cos();
+    let (sx, cx) = ang[0].sin_cos();
+    let rz = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]];
+    let ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+    let rx = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]];
+    let mul = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| -> [[f32; 3]; 3] {
+        let mut o = [[0.0f32; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                o[i][j] = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+            }
+        }
+        o
+    };
+    let r = mul(rz, mul(ry, rx));
+    [r[0][0], r[0][1], r[0][2], r[1][0], r[1][1], r[1][2], r[2][0], r[2][1], r[2][2]]
+}
+
+/// 行主序 3×3 乘法 `a·b`（对方向向量先过 b 再过 a）。
+fn mul_m3(a: [f32; 9], b: [f32; 9]) -> [f32; 9] {
+    let mut o = [0.0f32; 9];
+    for i in 0..3 {
+        for j in 0..3 {
+            o[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
+        }
+    }
+    o
+}
+
 /// 一个粒子对象：程序 + 系统状态 + 每帧顶点
 struct ParticleInstance {
     batch: gl_ctx::GlBatch,
@@ -4103,8 +4135,8 @@ pub struct SceneRenderer {
     texs: Vec<(glow::Texture, u32, u32)>,
     /// `.tex` 内嵌 MP4 视频贴图：贴图下标 → 后台逐帧解码器（见 [`videotex`]）
     video_texs: HashMap<usize, videotex::VideoTexture>,
-    /// 同名视频贴图去重：`(贴图名, repeat, fx_flip)` → 贴图下标
-    video_tex_cache: HashMap<(String, bool, bool), usize>,
+    /// 同名视频贴图去重：`(贴图名, repeat, nearest, fx_flip)` → 贴图下标
+    video_tex_cache: HashMap<(String, bool, bool, bool), usize>,
     /// **文字层换色的配方**（`WE_SETPROP_FAST=1` 才填，默认空表 ⇒ 与旧行为逐字节相同）：
     /// 对象 id → (贴图下标, 宽, 高, 只留 alpha 的掩膜)。
     /// 为什么只留 alpha：`text::rasterize` 写的是**直通 alpha**（`rgb = 字色`、`a = 覆盖率`），
@@ -4601,6 +4633,29 @@ fn tex_flags_enabled() -> bool {
 /// `flags.bit1` 解析不出来（不是 `.tex` / 头太短）时按 CLAMP 兜底 —— 与旧行为一致。
 fn wrap_repeat(enabled: bool, repeat_flag: Option<bool>) -> bool {
     enabled && repeat_flag.unwrap_or(false)
+}
+
+/// 这张贴图该不该用 **NEAREST** 过滤（`flags.bit0 = noInterpolation`）。
+/// 与 wrap 同一条规则：数据声明优先，解析不出来按旧行为 LINEAR 兜底；
+/// `WE_TEX_FLAGS=0` 同时回退 wrap/filter 两项。
+fn nearest_filter_on(enabled: bool, nearest_flag: Option<bool>) -> bool {
+    enabled && nearest_flag.unwrap_or(false)
+}
+
+/// 从 `.tex` 头一次性算出完整采样状态（wrap + filter）。不含采样器声明的格式
+/// （PNG / 非 TEXV 头）⇒ 旧行为 CLAMP + LINEAR。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TexSampling {
+    repeat: bool,
+    nearest: bool,
+}
+
+fn tex_sampling(bytes: &[u8]) -> TexSampling {
+    let enabled = tex_flags_enabled();
+    TexSampling {
+        repeat: wrap_repeat(enabled, we_scene::tex::repeat_wrap(bytes)),
+        nearest: nearest_filter_on(enabled, we_scene::tex::nearest_filter(bytes)),
+    }
 }
 
 fn cap_texture(img: image::RgbaImage, cap: u32, what: &str) -> image::RgbaImage {
@@ -12736,23 +12791,20 @@ void main() {
                 event_parent_idx: None,
             });
 
-            // ── `children[]`：static 子粒子 ────────────────────────────────────
-            // 依据：旧版实现 （`type` 缺省 `static`）+
-            // 的 STATIC 分支只建 **1 个实例**，挂在父对象原点、
-            // 按子预设自己的 `rate` 持续发射。`eventspawn`/`eventfollow`/`eventdeath`
-            // （每颗父粒子一个子实例、跟随/死亡释放）**本轮不做** —— 本机唯一一条
-            // `eventfollow` 是 `测试场景`/`测试场景` 的 firefliestrail，本场景（`测试场景`）
-            // 的 `emberglow_small` 没有 `type` 字段 ⇒ static。
-            // 子层与父层共用对象变换（origin/scale/emit 语义），画在同一个 `insert_before`
-            // 位置，但**排在父层之前**（`insert(parent_idx, …)`）⇒ 先画光晕、后画萤火虫，
-            // 火星不会被大光晕洗掉（上一轮的 bug 就是 `push` 排在父层之后 = 盖住萤火虫）。
-            // `gate_parent` 让它在父层没有存活粒子时不画；下标要跟着插入位置一起搬
-            // （子层插在父层前面 ⇒ 父层下标 = `child_slot + 1`）。
+            // ── `children[]`：static / event* 子粒子 ───────────────────────────
+            // `static`（`type` 缺省）= 在父对象原点（+ 子 `origin`）建 1 个实例、按子预设
+            // 自己的 `rate` 持续发射。`eventspawn` / `eventfollow` / `eventdeath` = 每颗父
+            // 粒子事件驱动子实例（`ParticleSystem::event_emit`）。子层画在同一个
+            // `insert_before` 位置，但**排在父层之前**（`insert(parent_idx, …)`）⇒ 先画光晕、
+            // 后画萤火虫，火星不会被大光晕洗掉。
+            // `gate_parent` 只用于 static 子层（父层没有存活粒子时不画）；事件子层不门控
+            // （子粒子要在父死后继续飘完）。
+            // 子层实例参数：`origin` 加到父发射中心（场景像素偏移），`scale` 乘父对象缩放
+            // 与发射器局部偏移，`angles` 并入方向空间矩阵，`probability` 门控事件父粒子；
+            // `controlpointstartindex` / `flags` 仅解析保留（现有资产里只有 lightning 用到）。
             //
-            // 子层总开关：默认 **开**（`WE_PARTICLE_CHILDREN=0` 才关）。用户要的"发射点
-            // 一团黄色光晕、萤火虫从里面散开"就是 `ember_small → emberglow_small` 这条
-            // static 子层；子层已改为插在父层**之前**（先画光晕、后画萤火），不会再盖住
-            // 萤火虫。关掉它的 A/B 口保留为 `=0`。
+            // 子层总开关：默认 **开**（`WE_PARTICLE_CHILDREN=0` 才关）。关掉它的 A/B 口
+            // 保留为 `=0`。
             let children_on = std::env::var("WE_PARTICLE_CHILDREN").ok().as_deref() != Some("0");
             // 子层插在父层之前的**落点**：每插一个，父层下标 +1 ⇒ `gate_parent` 同步 +1。
             let mut child_slot = parent_idx;
@@ -12803,8 +12855,52 @@ void main() {
                 // （alpha 0.11 / count 0.4 / lifetime 1.17 / rate 0.46）子层火屑完全没被
                 // 压暗，火屑比原版亮/多一个数量级。
                 let cname = format!("{}·{}", obj.name, ch.name.rsplit('/').next().unwrap_or(""));
-                // 子层与父层同一对象变换；`emit_m3` 不传（父层的 angles 旋转是 opt-in 诊断档，
-                // 子层跟随父层的**发射语义**即可 —— 本场景 angles=0，两者等价）。
+                let child_prob = ch.probability();
+                if child_prob <= 0.0 {
+                    if pdbg {
+                        eprintln!("[粒子子层] {} -> {}：probability=0，跳过", obj.name, ch.name);
+                    }
+                    continue;
+                }
+                let co = ch.origin_vec();
+                let ca = ch.angles_vec();
+                let cs = ch.scale_vec();
+                // 子层变换：origin 是场景像素偏移（直接加在父发射中心，不乘父 scale）；
+                // scale 连乘父对象缩放/发射器偏移；angles 并入方向空间（先子后父）。
+                let child_origin = if ev_kind.is_some() {
+                    birth
+                } else {
+                    [birth[0] + co[0], birth[1] + co[1], birth[2] + co[2]]
+                };
+                let child_sc = [sc[0] * cs[0], sc[1] * cs[1], sc[2] * cs[2]];
+                let child_emit_scale = [
+                    emit_scale[0] * cs[0].abs(),
+                    emit_scale[1] * cs[1].abs(),
+                ];
+                let child_has_rot = ca.iter().any(|v| v.abs() > 1e-9)
+                    || cs[0] < 0.0
+                    || cs[1] < 0.0
+                    || cs[2] < 0.0;
+                let child_dir_m3 = if !child_has_rot {
+                    dir_m3
+                } else {
+                    let r = particle_rot_m3(ca);
+                    let sg = [
+                        if cs[0] < 0.0 { -1.0 } else { 1.0 },
+                        if cs[1] < 0.0 { -1.0 } else { 1.0 },
+                        if cs[2] < 0.0 { -1.0 } else { 1.0 },
+                    ];
+                    // 行 j 乘 sign(scale_j)（与 dir_m3_of 同一预处理）
+                    let rm = [
+                        r[0] * sg[0], r[1] * sg[1], r[2] * sg[2],
+                        r[3] * sg[0], r[4] * sg[1], r[5] * sg[2],
+                        r[6] * sg[0], r[7] * sg[1], r[8] * sg[2],
+                    ];
+                    Some(match dir_m3 {
+                        Some(p) => mul_m3(p, rm),
+                        None => rm,
+                    })
+                };
                 match self.build_particle_layer(
                     pkg,
                     pkg_bytes,
@@ -12812,11 +12908,11 @@ void main() {
                     &cname,
                     cpreset,
                     &ov,
-                    birth,
-                    sc,
-                    emit_scale,
+                    child_origin,
+                    child_sc,
+                    child_emit_scale,
                     None,
-                    dir_m3,
+                    child_dir_m3,
                     obj.color_rgb(),
                     None,
                 ) {
@@ -12831,6 +12927,7 @@ void main() {
                         let mut csys = csys;
                         if let Some(kind) = ev_kind {
                             csys.set_event_kind(kind, ev_instances.unwrap_or(1).max(1));
+                            csys.set_event_options(child_prob, co);
                         }
                         self.particle_systems.insert(
                             child_slot,
@@ -13482,10 +13579,14 @@ void main() {
                                 rgba.height()
                             );
                         }
-                        if let Ok(t) = self
-                            .gl
-                            .make_texture(rgba.as_raw(), rgba.width(), rgba.height())
-                        {
+                        let sampling = tex_sampling(&bytes);
+                        if let Ok(t) = self.gl.make_texture_sampled(
+                            rgba.as_raw(),
+                            rgba.width(),
+                            rgba.height(),
+                            sampling.repeat,
+                            sampling.nearest,
+                        ) {
                             self.texs.push(t);
                             return t;
                         }
@@ -13640,17 +13741,20 @@ void main() {
                 if self.fx_slot_flip {
                     image::imageops::flip_vertical_in_place(&mut rgba);
                 }
-                if let Ok(t) = self
-                    .gl
-                    .make_texture(rgba.as_raw(), rgba.width(), rgba.height())
-                {
+                let sampling = tex_sampling(&bytes);
+                if let Ok(t) = self.gl.make_texture_sampled(
+                    rgba.as_raw(),
+                    rgba.width(),
+                    rgba.height(),
+                    sampling.repeat,
+                    sampling.nearest,
+                ) {
                     self.texs.push(t);
                     return Some(Src::Tex(self.texs.len() - 1));
                 }
             } else {
-                let repeat =
-                    wrap_repeat(tex_flags_enabled(), we_scene::tex::repeat_wrap(&bytes));
-                if let Some(i) = self.load_video_tex(name, &bytes, repeat, self.fx_slot_flip) {
+                let sampling = tex_sampling(&bytes);
+                if let Some(i) = self.load_video_tex(name, &bytes, sampling, self.fx_slot_flip) {
                     return Some(Src::Tex(i));
                 }
                 if std::env::var_os("WE_DEBUG_TEX").is_some() {
@@ -13705,10 +13809,14 @@ void main() {
                     if let Some(b) = op.slice(&bytes, e) {
                         if let Some(mut rgba) = self.tex_to_rgba(sub, b) {
                             maybe_flip(&mut rgba);
-                            if let Ok(t) = self
-                                .gl
-                                .make_texture(rgba.as_raw(), rgba.width(), rgba.height())
-                            {
+                            let sampling = tex_sampling(b);
+                            if let Ok(t) = self.gl.make_texture_sampled(
+                                rgba.as_raw(),
+                                rgba.width(),
+                                rgba.height(),
+                                sampling.repeat,
+                                sampling.nearest,
+                            ) {
                                 self.texs.push(t);
                                 return Some(self.texs.len() - 1);
                             }
@@ -13726,10 +13834,14 @@ void main() {
             if let Ok(b) = read_file_limited(&cand, MAX_ASSET_BYTES, "跨件素材") {
                 if let Some(mut rgba) = self.tex_to_rgba(sub, &b) {
                     maybe_flip(&mut rgba);
-                    if let Ok(t) = self
-                        .gl
-                        .make_texture(rgba.as_raw(), rgba.width(), rgba.height())
-                    {
+                    let sampling = tex_sampling(&b);
+                    if let Ok(t) = self.gl.make_texture_sampled(
+                        rgba.as_raw(),
+                        rgba.width(),
+                        rgba.height(),
+                        sampling.repeat,
+                        sampling.nearest,
+                    ) {
                         self.texs.push(t);
                         return Some(self.texs.len() - 1);
                     }
@@ -13744,10 +13856,10 @@ void main() {
         &mut self,
         name: &str,
         bytes: &[u8],
-        repeat: bool,
+        sampling: TexSampling,
         fx_flip: bool,
     ) -> Option<usize> {
-        let key = (name.to_string(), repeat, fx_flip);
+        let key = (name.to_string(), sampling.repeat, sampling.nearest, fx_flip);
         if let Some(&i) = self.video_tex_cache.get(&key) {
             return Some(i);
         }
@@ -13781,17 +13893,24 @@ void main() {
             }
         }
         let (tw, th) = (vt.width, vt.height);
-        match self.gl.make_texture_wrapped(&first, tw, th, repeat) {
+        match self.gl.make_texture_sampled(
+            &first,
+            tw,
+            th,
+            sampling.repeat,
+            sampling.nearest,
+        ) {
             Ok(t) => {
                 self.texs.push(t);
                 let idx = self.texs.len() - 1;
                 let frames = vt.frames;
                 let fps = vt.fps;
                 let dur = vt.duration;
+                let decode = if vt.decode_hw { "VAAPI 硬解" } else { "软件解码" };
                 self.video_texs.insert(idx, vt);
                 self.video_tex_cache.insert(key, idx);
                 eprintln!(
-                    "[视频贴图] {name}: {tw}x{th} {fps:.2} fps / {frames} 帧 / {dur:.2}s（逐帧解码）"
+                    "[视频贴图] {name}: {tw}x{th} {fps:.2} fps / {frames} 帧 / {dur:.2}s（逐帧解码·{decode}）"
                 );
                 Some(idx)
             }
@@ -13832,25 +13951,29 @@ void main() {
                     // 采样、**没有 `fract`** ⇒ wrap 改变云层流动相位。
                     // **默认按数据走**；`WE_TEX_FLAGS=0` 显式回退
                     // 旧行为（恒定 CLAMP_TO_EDGE）⇒ 能逐字节对照改动前后。
-                    let repeat =
-                        wrap_repeat(tex_flags_enabled(), we_scene::tex::repeat_wrap(bytes));
-                    if repeat && std::env::var_os("WE_DEBUG_TEX").is_some() {
-                        eprintln!("[贴图wrap] {name} ⇒ REPEAT（.tex flags 未置 clampUVs）");
+                    let sampling = tex_sampling(bytes);
+                    if std::env::var_os("WE_DEBUG_TEX").is_some() {
+                        if sampling.repeat {
+                            eprintln!("[贴图wrap] {name} ⇒ REPEAT（.tex flags 未置 clampUVs）");
+                        }
+                        if sampling.nearest {
+                            eprintln!("[贴图filter] {name} ⇒ NEAREST（.tex flags 置 noInterpolation）");
+                        }
                     }
-                    if let Ok(t) = self.gl.make_texture_wrapped(
+                    if let Ok(t) = self.gl.make_texture_sampled(
                         rgba.as_raw(),
                         rgba.width(),
                         rgba.height(),
-                        repeat,
+                        sampling.repeat,
+                        sampling.nearest,
                     ) {
                         self.texs.push(t);
                         return Some(self.texs.len() - 1);
                     }
                 }
                 // 静态解码拿不到（容器载荷是 MP4 视频贴图）⇒ 逐帧视频贴图路径
-                let repeat =
-                    wrap_repeat(tex_flags_enabled(), we_scene::tex::repeat_wrap(bytes));
-                if let Some(i) = self.load_video_tex(name, bytes, repeat, self.fx_slot_flip) {
+                let sampling = tex_sampling(bytes);
+                if let Some(i) = self.load_video_tex(name, bytes, sampling, self.fx_slot_flip) {
                     return Some(i);
                 }
             }
@@ -19799,6 +19922,33 @@ mod tests {
         // 解析不出来（不是 .tex）⇒ CLAMP 兜底（与改动前一致）
         assert!(!wrap_repeat(true, we_scene::tex::repeat_wrap(b"nope")));
         assert!(!wrap_repeat(true, None));
+    }
+
+    /// `noInterpolation`（flags bit0）⇒ NEAREST，与 wrap 共用 `WE_TEX_FLAGS` 总闸。
+    #[test]
+    fn tex_filter_selection_follows_the_nointerpolation_flag() {
+        assert!(nearest_filter_on(
+            true,
+            we_scene::tex::nearest_filter(&tex_header(0b1))
+        ));
+        assert!(!nearest_filter_on(
+            true,
+            we_scene::tex::nearest_filter(&tex_header(0b10))
+        ));
+        assert!(!nearest_filter_on(true, None), "解析不出来 ⇒ 旧行为 LINEAR");
+        assert!(!nearest_filter_on(
+            false,
+            we_scene::tex::nearest_filter(&tex_header(0b11))
+        ));
+        // 组合：flags=0b01 ⇒ REPEAT + NEAREST（两个位互相独立）
+        let s = tex_sampling(&tex_header(0b01));
+        assert!(s.repeat && s.nearest, "{s:?}");
+        // flags=0b10 ⇒ CLAMP + LINEAR
+        let s = tex_sampling(&tex_header(0b10));
+        assert!(!s.repeat && !s.nearest, "{s:?}");
+        // 非 .tex 头 ⇒ 两个都按旧行为
+        let s = tex_sampling(b"not a tex");
+        assert!(!s.repeat && !s.nearest, "{s:?}");
     }
 
     /// `WE_TEX_FLAGS=0` = **显式回退旧行为**（恒定 CLAMP_TO_EDGE）；

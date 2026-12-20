@@ -134,8 +134,8 @@ we-ctl set fps=30
   prefix), and each entry's `offset` is relative to the *end of the header*, not to the
   file. Both are easy to get wrong and both fail loudly if you do.
 * **`tex`** — TEX containers: versioned header, image entries, embedded payloads (raw,
-  DXT/BC, PNG/JPEG), plus the wrap-mode flag the renderer needs to pick `REPEAT` or
-  `CLAMP`.
+  DXT/BC, PNG/JPEG/MP4), plus the sampling flags the renderer needs: `clampUVs` selects
+  `CLAMP_TO_EDGE` vs `REPEAT`, and `noInterpolation` selects `NEAREST` vs `LINEAR`.
 * **`scene`** — the `scene.json` object graph: camera, general (clear colour,
   orthogonal projection, bloom/hdr flags), objects (image / particle / text / puppet /
   sound), and the effect list attached to each object.
@@ -194,7 +194,7 @@ available but off by default because they change pixels.
 | `particles` | Particle systems: emitters, forces, sprite sheets, collision modes |
 | `parallax` | Parallax layer offsets from pointer position |
 | `audio` | Spectrum smoothing / feeding `g_AudioSpectrum*` style uniforms |
-| `video` | Video-backed layers (texture upload from the decode pipe) |
+| `video` / `videotex` | Video-backed layers: VAAPI zero-copy screen import and `.tex`-embedded MP4 textures (VAAPI decode with software fallback, uploaded frame by frame) |
 | `passtime` / `profcls` | Pass-level GPU timers and classification for profiling |
 | `trace` | Opt-in tracing hooks (env-gated, zero cost when off) |
 
@@ -226,8 +226,17 @@ independently per output. The supervisor discovers outputs (`status.output_list`
 `--list-outputs`), handles hot-plug, persists `screen_assignments.json`
 (`default` + per-screen overrides; old `last-applied` migrates to `default`) and proxies
 the control plane with optional `output` / `outputs` targeting. Workers die with the
-supervisor (`PR_SET_PDEATHSIG`); scene audio is single-route: the primary worker by
-default, or an output selected via `sound_owner` (supervisor toggles worker `output_audio`).
+supervisor (`PR_SET_PDEATHSIG`); wallpaper audio (scene soundtracks and video audio
+tracks) is single-route: the primary worker by default, or an output selected via
+`sound_owner` (supervisor toggles worker `output_audio`). Video audio is decoded from the
+video's first audio stream with ffmpeg and piped through `pw-cat`, looped with the video
+and rate-matched to the video's effective frame pacing; pause/occlusion freezes it with
+the video, and enabling sound/ownership later restarts it aligned to the video clock.
+Audio spectrum capture is also centralized in the supervisor: it owns the single
+`parec`/analyzer stream (or, in `own` mode, polls the audio-owner worker's analysis) and
+broadcasts the 16-band average plus left/right channels to every worker via the internal
+`audio_feed` command; workers run with `WE_AUDIO_REMOTE=1` so they never spawn their own
+capture. Sink selection and top-level `status.audio` report the supervisor's state.
 
 Surfaces are created lazily: before the first `apply` the kernel holds no background
 surface at all, so it cannot fight another wallpaper daemon for the layer.

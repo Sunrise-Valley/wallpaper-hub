@@ -209,6 +209,10 @@ struct WvVideoTex {
     AVStream *st;
     AVPacket *pkt;
     AVFrame *frame;
+    AVFrame *sw_frame;  /* VAAPI 帧 transfer 回 CPU 后的 NV12 帧（软件路不用） */
+    AVBufferRef *device;
+    AVBufferRef *hw_frames;
+    int hw;             /* 最近解出的帧是否走 VAAPI */
     int video_stream;
     double fps;
     int frames;
@@ -241,6 +245,11 @@ static int64_t mr_seek(void *opaque, int64_t offset, int whence) {
 }
 
 WvVideoTex *wv_vtex_open(const unsigned char *data, int len, char *err, int errlen) {
+    return wv_vtex_open_mode(data, len, 1, err, errlen);
+}
+
+WvVideoTex *wv_vtex_open_mode(const unsigned char *data, int len, int allow_hw,
+                              char *err, int errlen) {
     if (!data || len <= 0) { set_err(err, errlen, "空 MP4 载荷", 0); return NULL; }
     av_log_set_level(AV_LOG_ERROR);
     WvVideoTex *v = calloc(1, sizeof(*v));
@@ -270,11 +279,46 @@ WvVideoTex *wv_vtex_open(const unsigned char *data, int len, char *err, int errl
     if (!v->cc) { set_err(err, errlen, "avcodec_alloc_context3 失败", 0); goto fail; }
     r = avcodec_parameters_to_context(v->cc, v->st->codecpar);
     if (r < 0) { set_err(err, errlen, "avcodec_parameters_to_context", r); goto fail; }
+
+    /* 优先 VAAPI 硬解：与视频壁纸 0 拷贝同样的两条 ctx 设置；任一环失败就退回软件解码。 */
+    if (allow_hw) {
+        int hw_w = v->cc->width > 0 ? v->cc->width : v->st->codecpar->width;
+        int hw_h = v->cc->height > 0 ? v->cc->height : v->st->codecpar->height;
+        AVBufferRef *dev = NULL;
+        int hr = av_hwdevice_ctx_create(&dev, AV_HWDEVICE_TYPE_VAAPI,
+                                        "/dev/dri/renderD128", NULL, 0);
+        if (hr >= 0 && hw_w > 0 && hw_h > 0) {
+            AVBufferRef *fr = av_hwframe_ctx_alloc(dev);
+            if (fr) {
+                AVHWFramesContext *fc = (AVHWFramesContext *)fr->data;
+                fc->format = AV_PIX_FMT_VAAPI;
+                fc->sw_format = AV_PIX_FMT_NV12;
+                fc->width = hw_w;
+                fc->height = hw_h;
+                if (av_hwframe_ctx_init(fr) >= 0) {
+                    v->cc->hw_device_ctx = av_buffer_ref(dev);
+                    v->cc->hw_frames_ctx = av_buffer_ref(fr);
+                    v->cc->get_format = get_format_vaapi;
+                    v->device = dev;
+                    v->hw_frames = fr;
+                    dev = NULL;
+                    fr = NULL;
+                }
+                if (fr) av_buffer_unref(&fr);
+            }
+        }
+        if (dev) av_buffer_unref(&dev);
+    }
+
     r = avcodec_open2(v->cc, dec, NULL);
     if (r < 0) { set_err(err, errlen, "avcodec_open2", r); goto fail; }
     v->pkt = av_packet_alloc();
     v->frame = av_frame_alloc();
-    if (!v->pkt || !v->frame) { set_err(err, errlen, "分配 packet/frame 失败", 0); goto fail; }
+    v->sw_frame = av_frame_alloc();
+    if (!v->pkt || !v->frame || !v->sw_frame) {
+        set_err(err, errlen, "分配 packet/frame 失败", 0);
+        goto fail;
+    }
 
     AVRational fr = v->st->avg_frame_rate;
     if (fr.num <= 0 || fr.den <= 0) fr = v->st->r_frame_rate;
@@ -309,7 +353,10 @@ void wv_vtex_close(WvVideoTex *v) {
     if (!v) return;
     if (v->pkt) av_packet_free(&v->pkt);
     if (v->frame) av_frame_free(&v->frame);
+    if (v->sw_frame) av_frame_free(&v->sw_frame);
     if (v->cc) avcodec_free_context(&v->cc);
+    if (v->hw_frames) av_buffer_unref(&v->hw_frames);
+    if (v->device) av_buffer_unref(&v->device);
     if (v->fmt) avformat_close_input(&v->fmt);
     if (v->avio) {
         av_freep(&v->avio->buffer);
@@ -320,6 +367,8 @@ void wv_vtex_close(WvVideoTex *v) {
     }
     free(v);
 }
+
+int wv_vtex_hw(WvVideoTex *v) { return v ? v->hw : 0; }
 
 int wv_vtex_info(WvVideoTex *v, int *width, int *height, double *fps, int *frames,
                  double *duration) {
@@ -517,12 +566,35 @@ int wv_vtex_next(WvVideoTex *v, unsigned char *rgba_out, double *pts_time,
     for (int guard = 0; guard < 600; guard++) {
         int r = avcodec_receive_frame(v->cc, v->frame);
         if (r == 0) {
-            if (convert_frame_rgba(v->frame, rgba_out, err, errlen) < 0) {
+            double pts = vtex_frame_pts(v, v->frame);
+            const AVFrame *src = v->frame;
+            int is_hw = (v->frame->format == AV_PIX_FMT_VAAPI);
+            v->hw = is_hw;
+            if (is_hw) {
+                /* VAAPI → CPU（NV12），再走同一套 YUV→RGBA 转换。
+                 * 对视频贴图这是"硬解 + 一次回读"，省的是 CPU 解码与反量化。 */
+                av_frame_unref(v->sw_frame);
+                int tr = av_hwframe_transfer_data(v->sw_frame, v->frame, 0);
                 av_frame_unref(v->frame);
-                return -1;
+                if (tr < 0) {
+                    set_err(err, errlen, "hwframe_transfer_data", tr);
+                    return -1;
+                }
+                src = v->sw_frame;
+                if (src->width <= 0 || src->height <= 0 || !src->data[0]) {
+                    set_err(err, errlen, "硬解帧回读为空", 0);
+                    av_frame_unref(v->sw_frame);
+                    return -1;
+                }
             }
-            if (pts_time) *pts_time = vtex_frame_pts(v, v->frame);
-            av_frame_unref(v->frame);
+            int cr = convert_frame_rgba(src, rgba_out, err, errlen);
+            if (is_hw) {
+                av_frame_unref(v->sw_frame);
+            } else {
+                av_frame_unref(v->frame);
+            }
+            if (cr < 0) return -1;
+            if (pts_time) *pts_time = pts;
             return 1;
         }
         if (r != AVERROR(EAGAIN) && r != AVERROR_EOF) {

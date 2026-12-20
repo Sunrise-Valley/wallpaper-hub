@@ -2,6 +2,14 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
+## 已完成（包含在 v1.1.12）
+
+- **发布准备（2026-12-20）**：版本号升至 `1.1.12`；在 Ubuntu 24.04 沙箱构建通用 deb `wallpaper-hub_1.1.12_amd64.deb`（`38a20119…`，glibc ≥ 2.39，AppStream/desktop 校验与私有 FFmpeg 视频探针通过）；在 Fedora 42 Docker 构建通用 RPM `wallpaper-hub-1.1.12-1.x86_64.rpm`（`5e5cbb39…`）。测试：`we-scene` 45、`we-scene-render` 351、`we-native` 138、`wallpaper-hub` 250 passed / 7 ignored。
+- **音频频谱单路采集多屏广播**：supervisor 统一承担 16 段频谱采集/分析；worker 以 `WE_AUDIO_REMOTE=1` 运行不再各自启动 `parec`。monitor 模式约 30 Hz 广播平均 16 段 + 左右声道（内部 `audio_feed`）；own 模式由 supervisor 轮询音频归属 worker 的 `audio_export` 再转发；静态 `bands` 广播到全部 worker；sink 切换/枚举和顶层 `status.audio`/`audio_sink` 集中到 supervisor；新 worker 拉起时重放音频状态并补发当前频谱；采集线程加入代次防止旧 `parec` 线程复活。测试：新增单测；mock-wl 双输出验证单 `parec`、双 worker 相同频谱、sink 切换/own/静态/关闭清理通过；`we-native` 138 passed。
+- **渲染器核心能力补全**：`.tex` 头部 `noInterpolation`（NEAREST）与 `clampUVs`（REPEAT/CLAMP）在所有上传路径落地（包内/跨件/内置资源/粒子/视频）；`.tex` 内嵌 MP4 视频贴图优先 VAAPI 硬解，失败回退软件（`WE_VTEX_HW=0` 可强制软件；场景 `3704273480` 两路径逐像素一致）；粒子 `children[]` 支持 `origin`/`angles`/`scale`/`probability`（事件子层与 `inherit*fromevent`、MDL 动画/挂接此前已实现，本次清理过时注释并核实剩余仅未用的 MDLA tail/sim_json 数据体）；新增单测；`we-scene-render` 351 passed。
+- **修复 COSMIC 窗口状态解析**：`zcosmic_toplevel_handle_v1.state` 的 Wayland array 被逐字节当枚举读，每个 u32 的零字节被误判为 `maximized`，导致普通/部分遮挡窗口都被当成最大化窗口；改为与 wlroots 共用的 4 字节 u32 解析，新增回归单测。
+- **视频壁纸音轨**：视频壁纸播放容器第一条音频流（ffmpeg → `pw-cat`，与视频同步循环）；首帧上屏后起播；沿用单路音频归属/声音开关/壁纸音量（per-stream）；暂停与遮挡 SIGSTOP/SIGCONT 原位冻结；开关声音/切换归属/配速变化按视频播放时钟 seek 对齐；状态 `audio_tracks`/`audio_playing`/`volume` 覆盖视频。测试：`we-native` 134 passed；mock-wl 集成测试（单屏完整生命周期 + 双屏 owner 切换/回退，实际 PipeWire 流核对）通过。待办：发版。（0 拷贝路径与真实桌面已在本机验证）
+
 ## 已完成（包含在 v1.1.11）
 
 - **Smart Scenes 日出日落与深浅色条件**：自动化页新增经纬度设置（离线 NOAA 简化公式计算今日日出/日落，极昼/极夜单独处理）与「日出日落」「深浅色」条件；深浅色经 XDG Desktop Portal `org.freedesktop.appearance color-scheme` 读取（5 秒缓存）；旧 `automation.json` 兼容；测试覆盖太阳时间、条件匹配、旧配置与宿主 Portal 读取。

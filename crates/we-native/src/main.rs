@@ -205,6 +205,66 @@ mod video {
         Some((w, h, fps))
     }
 
+    /// 视频音轨探测结果（一次 ffprobe 同时拿音轨有无 / 总时长 / 源帧率）。
+    #[derive(Debug, Default, Clone, Copy, PartialEq)]
+    pub struct MediaProbe {
+        pub has_audio: bool,
+        /// 容器总时长（秒；0 = 未知）
+        pub duration: f64,
+        /// 视频流 avg_frame_rate（0 = 未知）
+        pub fps: f64,
+    }
+
+    /// 一次性探视频容器：有没有音频流、总时长、源视频帧率。
+    /// 失败（ffprobe 起不来/文件不是媒体）⇒ 全默认值，调用方按"无音轨/未知时长"处理。
+    pub fn probe_media(path: &str) -> MediaProbe {
+        let mut cmd = Command::new(ffprobe_bin());
+        with_ffmpeg_env(&mut cmd);
+        let out = cmd
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,avg_frame_rate:format=duration",
+                "-of",
+                "default=noprint_wrappers=1",
+            ])
+            .arg(path)
+            .output();
+        let Ok(out) = out else {
+            return MediaProbe::default();
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut probe = MediaProbe::default();
+        let mut pending_type = String::new();
+        for line in text.lines() {
+            let l = line.trim();
+            if let Some(v) = l.strip_prefix("codec_type=") {
+                let v = v.trim();
+                if v == "audio" {
+                    probe.has_audio = true;
+                }
+                pending_type = v.to_string();
+            } else if let Some(v) = l.strip_prefix("avg_frame_rate=") {
+                if pending_type == "video" && probe.fps <= 0.0 {
+                    let mut fr = v.trim().split('/');
+                    let num: f64 = fr.next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
+                    let den: f64 = fr.next().and_then(|x| x.parse().ok()).unwrap_or(1.0);
+                    if num > 0.0 && den > 0.0 {
+                        probe.fps = num / den;
+                    }
+                }
+            } else if let Some(v) = l.strip_prefix("duration=") {
+                if let Ok(d) = v.trim().parse::<f64>() {
+                    if d.is_finite() && d > 0.0 {
+                        probe.duration = d;
+                    }
+                }
+            }
+        }
+        probe
+    }
+
     /// 把源尺寸内接到 (max_w,max_h) 里：只缩小、绝不放大；取偶数（4:2:0 友好）
     fn fit(sw: u32, sh: u32, max_w: u32, max_h: u32) -> (u32, u32) {
         let s = (max_w as f64 / sw as f64)
@@ -424,12 +484,16 @@ struct SleepPolicy {
 
 impl Default for SleepPolicy {
     fn default() -> Self {
+        // 低速模式默认 6 fps：同时整除常见素材帧率 24/30/48/60（24/6=4、30/6=5），
+        // 且整除常见刷新率 60/90/120/144/180/240/300/360（整数个刷新/帧）；
+        // 比 5 fps 只多 20% 帧数，比 8 fps 省 25% 帧数。165 Hz 上会吸附到
+        // 28 个刷新（≈5.89 fps），仍保持均匀的整数刷新节奏。用户可在「省电」页 ±1 调整。
         Self {
             partial: SaveMode::Normal,
             maximized: SaveMode::Normal,
             fullscreen: SaveMode::Pause,
             lock: SaveMode::Pause,
-            low_fps: 5,
+            low_fps: 6,
             partial_percent: 30,
         }
     }
@@ -612,6 +676,17 @@ mod serve {
             sink: Option<String>,
             sinks: bool,
         },
+        /// supervisor 内部命令：把 supervisor 单路采集/分析出的频谱广播给每个 worker。
+        /// 外部客户端不需要直接发这条（发 malformed 会被当作未知命令）。
+        AudioFeed {
+            bands: [f32; 16],
+            left: [f32; 16],
+            right: [f32; 16],
+            generation: u64,
+        },
+        /// supervisor 内部命令（own 模式）：读取本 worker 对壁纸自己 PCM 的分析结果，
+        /// 由 supervisor 转发给其它屏幕。回 `{"ok":true,"gen":N,"bands":[...],...}`。
+        AudioExport,
         /// 省电策略矩阵（每种遮挡状态选 normal/low/pause/terminate）。
         SetPolicy(SleepPolicy),
         /// 会话锁屏状态（由 supervisor 轮询 logind 后广播）。
@@ -796,6 +871,22 @@ mod serve {
                 // `"sinks":true`（裸布尔，走 bool_field）
                 sinks: bool_field(line, "sinks"),
             },
+            Some("audio_feed") => {
+                match (
+                    parse_bands_raw(line, "bands"),
+                    parse_bands_raw(line, "left"),
+                    parse_bands_raw(line, "right"),
+                ) {
+                    (Some(bands), Some(left), Some(right)) => Cmd::AudioFeed {
+                        bands,
+                        left,
+                        right,
+                        generation: num_field(line, "gen").unwrap_or(0),
+                    },
+                    _ => Cmd::Unknown("audio_feed".to_string()),
+                }
+            }
+            Some("audio_export") => Cmd::AudioExport,
             Some("sleep_policy") => {
                 let d = SleepPolicy::default();
                 Cmd::SetPolicy(SleepPolicy {
@@ -940,12 +1031,13 @@ mod serve {
         }
     }
 
-    /// 解析 `"bands": [0.1, 0.2, ...]` 或 `"bands": "0.1 0.2 ..."` ⇒ 16 段。
+    /// 解析 `"<key>": [0.1, 0.2, ...]` 或 `"<key>": "0.1 0.2 ..."` ⇒ 16 段。
     /// 宽容口径（与渲染器的 `WE_AUDIO_BANDS` 一致）：1 个值 ⇒ 16 段全等；少于 16 个 ⇒ 后面补最后一个；
     /// 多于 16 个 ⇒ 只取前 16；一个数都取不到 ⇒ `None`（= 不改频谱）。
-    pub fn parse_bands(line: &str) -> Option<[f32; 16]> {
-        let pat = "\"bands\":";
-        let i = line.find(pat)? + pat.len();
+    /// `clamp` = true 用于控制面的静态频谱（夹到 0..1）；内部广播需要保真，走 false。
+    fn parse_bands_key(line: &str, key: &str, clamp: bool) -> Option<[f32; 16]> {
+        let pat = format!("\"{key}\":");
+        let i = line.find(&pat)? + pat.len();
         let rest = line[i..].trim_start();
         // 数组：[..] 字符串：".."
         let body: &str = if let Some(stripped) = rest.strip_prefix('[') {
@@ -971,19 +1063,47 @@ mod serve {
         if vals.is_empty() {
             return None;
         }
+        let norm = |v: f32| if clamp { v.clamp(0.0, 1.0) } else { v };
         let mut out = [0.0f32; 16];
         if vals.len() == 1 {
-            out = [vals[0].clamp(0.0, 1.0); 16];
+            out = [norm(vals[0]); 16];
         } else {
             let mut last = 0.0f32;
             for (i, slot) in out.iter_mut().enumerate() {
                 if i < vals.len() {
-                    last = vals[i].clamp(0.0, 1.0);
+                    last = norm(vals[i]);
                 }
                 *slot = last;
             }
         }
         Some(out)
+    }
+
+    /// 解析控制面/内部的 `"bands": ..`（夹到 0..1，与历史口径一致）。
+    pub fn parse_bands(line: &str) -> Option<[f32; 16]> {
+        parse_bands_key(line, "bands", true)
+    }
+
+    /// 解析内部广播/导出的数值数组（不夹紧，保真转发 16 段）。
+    pub fn parse_bands_raw(line: &str, key: &str) -> Option<[f32; 16]> {
+        parse_bands_key(line, key, false)
+    }
+
+    /// 把 16 段 f32 编码成 JSON 数组（固定 5 位小数；非有限值写 0）。
+    pub fn f32_array_json(v: &[f32; 16]) -> String {
+        let mut out = String::from("[");
+        for (i, x) in v.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            if x.is_finite() {
+                out.push_str(&format!("{x:.5}"));
+            } else {
+                out.push('0');
+            }
+        }
+        out.push(']');
+        out
     }
 
     /// JSON 字符串转义
@@ -1420,6 +1540,66 @@ mod serve {
             // 协议验证本体：`field` 收不住裸布尔（这就是上面必须用 `bool_field` 的理由）
             assert_eq!(field(r#"{"cmd":"audio","sinks":true}"#, "sinks"), None);
             assert!(bool_field(r#"{"cmd":"audio","sinks":true}"#, "sinks"));
+        }
+
+        /// supervisor → worker 的远程频谱广播（`audio_feed`）与 own 导出（`audio_export`）。
+        /// 重点：三个数组都能取到、数值**不被夹到 0..1**（保真转发）、generation 正确；
+        /// 缺数组时不能被当成有效广播。
+        #[test]
+        fn audio_feed_cmd_parses_three_raw_arrays() {
+            let mut bands = [0.0f32; 16];
+            let mut left = [0.0f32; 16];
+            let mut right = [0.0f32; 16];
+            for i in 0..16 {
+                bands[i] = 0.01 * (i as f32 + 1.0);
+                left[i] = 1.5 + i as f32 * 0.01;
+                right[i] = 0.25 + i as f32 * 0.01;
+            }
+            let line = format!(
+                r#"{{"cmd":"audio_feed","gen":42,"bands":{},"left":{},"right":{}}}"#,
+                f32_array_json(&bands),
+                f32_array_json(&left),
+                f32_array_json(&right)
+            );
+            match parse(&line) {
+                Cmd::AudioFeed {
+                    bands: b,
+                    left: l,
+                    right: r,
+                    generation,
+                } => {
+                    assert_eq!(generation, 42);
+                    for i in 0..16 {
+                        assert!((b[i] - bands[i]).abs() < 1e-4, "band[{i}] 保真");
+                        assert!((l[i] - left[i]).abs() < 1e-4, "left[{i}] 不夹到 1");
+                        assert!((r[i] - right[i]).abs() < 1e-4, "right[{i}]");
+                    }
+                }
+                other => panic!("audio_feed 解析错了：{other:?}"),
+            }
+            // 与静态频谱不同：raw 数组不夹紧；clip 版仍夹紧
+            let raw = parse_bands_raw(r#"{"bands":[2.0,-1.0]}"#, "bands").unwrap();
+            assert_eq!((raw[0], raw[1]), (2.0, -1.0));
+            // 缺 right 数组 ⇒ 不是有效广播（Unknown，绝不把缺的通道当 0 喂进去）
+            let bad = r#"{"cmd":"audio_feed","gen":1,"bands":[0.1],"left":[0.2]}"#;
+            assert!(matches!(parse(bad), Cmd::Unknown(ref c) if c == "audio_feed"));
+            // 导出命令
+            assert!(matches!(parse(r#"{"cmd":"audio_export"}"#), Cmd::AudioExport));
+        }
+
+        #[test]
+        fn f32_array_json_roundtrips() {
+            let mut v = [0.0f32; 16];
+            for (i, x) in v.iter_mut().enumerate() {
+                *x = (i as f32 + 1.0) / 16.0;
+            }
+            v[3] = f32::NAN;
+            let line = format!(r#"{{"bands":{}}}"#, f32_array_json(&v));
+            let parsed = parse_bands_raw(&line, "bands").unwrap();
+            for i in 0..16 {
+                let want = if i == 3 { 0.0 } else { v[i] };
+                assert!((parsed[i] - want).abs() < 1e-4, "idx {i}: {}", parsed[i]);
+            }
         }
 
         /// 值里的**花括号/逗号/冒号**不能把解析带偏（属性值可能是任意文本/颜色）。
@@ -1962,6 +2142,13 @@ fn main() {
         scene_path: scene_arg.clone(),
         audio: None,
         audio_for: None,
+        video_audio: None,
+        video_has_audio: false,
+        video_duration: 0.0,
+        video_source_fps: 0.0,
+        video_started: false,
+        video_clock: VideoClock::default(),
+        video_cur_rate: 1.0,
         // 音频分析跟哪一路输出：初值从 `WE_AUDIO_DEVICE` 推（内核切换时也写这个变量）——
         // 这样 status.audio 对"外部就用环境变量指定了设备"的情形也是诚实的，不乱报 default。
         audio_sink: {
@@ -2685,6 +2872,59 @@ const PHASE_RECAL_MIN_SECS: u64 = 30;
 /// 每次切相位后丢掉前几个间隔（切换本身会造成一个过渡帧）。
 const PHASE_WARMUP_N: u32 = 4;
 
+/// 视频音轨倍率：0 拷贝逐帧按目标帧率推进，音频按 `目标帧率/源帧率` 同倍变速保持同步；
+/// shm 老路按源帧率 `-re` 播放 ⇒ 1.0。接近 1（±1%）按 1 处理，避免无意义的 atempo 重采样。
+fn video_tempo_rate(zero_copy: bool, effective_fps: u64, source_fps: f64) -> f64 {
+    if !zero_copy || !source_fps.is_finite() || source_fps <= 1.0 {
+        return 1.0;
+    }
+    let r = effective_fps.max(1) as f64 / source_fps;
+    if !r.is_finite() || !(0.05..=20.0).contains(&r) || (r - 1.0).abs() < 0.01 {
+        1.0
+    } else {
+        r
+    }
+}
+
+/// 视频播放时钟：累计“源媒体秒”位置，用于暂停/恢复与延迟起音轨时对齐。
+/// 只在视频处于活动状态时推进；`resume`/`pause` 由 [`Wall::sync_video_audio`] 统一切换。
+#[derive(Debug, Default, Clone, Copy)]
+struct VideoClock {
+    pos: f64,
+    last: Option<std::time::Instant>,
+}
+
+impl VideoClock {
+    fn reset(&mut self) {
+        self.pos = 0.0;
+        self.last = None;
+    }
+
+    /// 推进到 `now`（若在走）。`duration > 0` 时按媒体时长回绕。
+    fn advance(&mut self, now: std::time::Instant, rate: f64, duration: f64) {
+        if let Some(t) = self.last {
+            let dt = now.saturating_duration_since(t).as_secs_f64();
+            if dt > 0.0 && rate.is_finite() && rate > 0.0 {
+                self.pos += dt * rate;
+            }
+            self.last = Some(now);
+        }
+        if duration.is_finite() && duration > 0.0 {
+            self.pos = self.pos.rem_euclid(duration);
+        }
+    }
+
+    fn pause(&mut self) {
+        self.last = None;
+    }
+
+    fn resume(&mut self, now: std::time::Instant) {
+        if self.last.is_none() {
+            self.last = Some(now);
+        }
+    }
+}
+
 struct Wall {
     registry_state: RegistryState,
     output_state: OutputState,
@@ -2758,6 +2998,20 @@ struct Wall {
     audio: Option<audio::Player>,
     /// 当前挂了音频的场景目录（同一场景换 scale 重建渲染器时不重启音乐）
     audio_for: Option<String>,
+    /// 视频壁纸音轨（视频文件第一条音频流；首帧上屏后启动，跟随暂停/遮挡/声音开关）
+    video_audio: Option<audio::VideoAudio>,
+    /// 当前视频是否带音频流（apply 时 ffprobe 探测）
+    video_has_audio: bool,
+    /// 当前视频容器时长（秒；0 = 未知，用于延迟启动/配速变化时对齐起播位置）
+    video_duration: f64,
+    /// 当前视频源帧率（ffprobe；0 = 未知，0 拷贝配速换算兜底用）
+    video_source_fps: f64,
+    /// 当前视频第一帧是否已上屏（决定视频播放时钟与音轨是否启动）
+    video_started: bool,
+    /// 视频播放时钟（按源媒体秒推进；暂停时冻结，重启音轨时据此 seek 对齐）
+    video_clock: VideoClock,
+    /// 时钟当前推进速率（源媒体秒 / 墙钟秒）
+    video_cur_rate: f64,
     /// **音频分析跟哪一路输出**（控制面 `{"cmd":"audio","sink":…}` 改；`default` = 跟随系统默认）。
     /// 切换 = 写 `WE_AUDIO_DEVICE` 环境变量 + 重启渲染器那条采集（见 `handle_cmd` 的 `Cmd::Audio`）。
     audio_sink: audio_sinks::SinkSel,
@@ -3491,6 +3745,7 @@ impl Wall {
         self.video_commit_hold = false;
         self.audio = None;
         self.audio_for = None;
+        self.reset_video_audio_state();
         self.image_path = None;
         self.fade_src = None;
         self.retired.clear();
@@ -3527,6 +3782,156 @@ impl Wall {
         }
     }
 
+    /// 清空视频音轨相关状态（换源 / 终止时调用；旧播放器在 Drop 里收掉子进程）。
+    fn reset_video_audio_state(&mut self) {
+        self.video_audio = None;
+        self.video_has_audio = false;
+        self.video_duration = 0.0;
+        self.video_source_fps = 0.0;
+        self.video_started = false;
+        self.video_clock.reset();
+        self.video_cur_rate = 1.0;
+    }
+
+    /// 视频当前这一路是否已经有画面上屏（音轨要等首帧真正出来再起）。
+    fn video_frame_shown(&self) -> bool {
+        self.video
+            .as_ref()
+            .map(|d| d.frames() > 0)
+            .or_else(|| self.video_gpu.as_ref().map(|g| g.frames() > 0))
+            .unwrap_or(false)
+    }
+
+    /// 视频音轨现在应采用的变速倍率（源秒/墙钟秒）。
+    /// 0 拷贝按 `effective_fps` 逐帧推进视频（源 30fps / 目标 25fps ⇒ 0.833×）；
+    /// shm 老路用 ffmpeg `-re` 按源帧率播放 ⇒ 1.0×。
+    fn video_rate_desired(&self) -> f64 {
+        let zero_copy = self.zerocopy_video() && self.video_gpu.is_some();
+        let src = if zero_copy {
+            self.vdec
+                .as_ref()
+                .map(|d| d.fps)
+                .filter(|f| f.is_finite() && *f > 1.0)
+                .unwrap_or(self.video_source_fps)
+        } else {
+            0.0
+        };
+        video_tempo_rate(zero_copy, self.effective_fps(), src)
+    }
+
+    /// 视频第一帧上屏：启动播放时钟并按需要起音轨。
+    fn start_video_playback(&mut self) {
+        if self.video_started {
+            return;
+        }
+        let now = std::time::Instant::now();
+        self.video_started = true;
+        self.video_clock.reset();
+        self.video_clock.resume(now);
+        self.video_cur_rate = self.video_rate_desired();
+        self.sync_video_audio();
+    }
+
+    /// 同步视频音轨与视频状态：活动时按当前位置起播/恢复，暂停/遮挡时 SIGSTOP 冻结，
+    /// 声音关闭或本屏不负责出声时收掉（重新开启时按播放时钟 seek 对齐）。
+    fn sync_video_audio(&mut self) {
+        if self.video_path.is_none() || !self.video_started {
+            return;
+        }
+        let now = std::time::Instant::now();
+        self.video_clock
+            .advance(now, self.video_cur_rate, self.video_duration);
+        let desired = self.video_rate_desired();
+        if (desired - self.video_cur_rate).abs() > 0.005 {
+            self.video_cur_rate = desired;
+            if self.video_audio.take().is_some() {
+                println!("[视频音频] 配速变化 → {desired:.3}×，按当前位置重建音轨");
+            }
+        }
+        let enabled = self.sound_on
+            && self.audio_allowed
+            && self.video_has_audio
+            && self.video_frame_shown();
+        if !enabled {
+            // 视频可能还在继续播（只是关了声/本屏不负责出声）⇒ 不能 SIGSTOP 留着旧进程，
+            // 直接收掉；重新开启时按播放时钟 seek 对齐重起。
+            if self.video_audio.take().is_some() {
+                println!("[视频音频] ⏸ 声音关闭或本屏不负责出声 ⇒ 停止");
+            }
+            if self.is_active() {
+                self.video_clock.resume(now);
+            } else {
+                self.video_clock.pause();
+            }
+            return;
+        }
+        if !self.is_active() {
+            self.video_clock.pause();
+            if let Some(a) = self.video_audio.as_mut() {
+                a.set_playing(false);
+            }
+            return;
+        }
+        self.video_clock.resume(now);
+        let alive = self
+            .video_audio
+            .as_mut()
+            .map(|a| a.alive())
+            .unwrap_or(false);
+        if alive {
+            if let Some(a) = self.video_audio.as_mut() {
+                a.set_playing(true);
+            }
+            return;
+        }
+        self.video_audio = None;
+        let Some(path) = self.video_path.clone() else {
+            return;
+        };
+        let offset = if self.video_duration > 0.0 {
+            self.video_clock.pos.rem_euclid(self.video_duration)
+        } else {
+            0.0
+        };
+        let rate = self.video_cur_rate;
+        let vol = self.scene_volume;
+        match audio::VideoAudio::spawn(std::path::Path::new(&path), offset, rate, vol) {
+            Ok(a) => {
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.clone());
+                println!(
+                    "[视频音频] ▶ 开始播放 {name}（起播位置 {offset:.2}s，配速 {rate:.3}×）"
+                );
+                self.video_audio = Some(a);
+            }
+            Err(e) => eprintln!("[视频音频] 起播失败：{e}"),
+        }
+    }
+
+    /// 当前壁纸音轨数量（场景 sound 对象数；视频带音轨时为 1）。
+    fn audio_track_count(&self) -> usize {
+        if let Some(a) = self.audio.as_ref() {
+            return a.track_count();
+        }
+        if self.video_path.is_some() && self.video_has_audio {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn audio_is_playing(&self) -> bool {
+        if let Some(a) = self.audio.as_ref() {
+            return a.is_playing();
+        }
+        self.video_audio
+            .as_ref()
+            .map(|a| a.is_playing())
+            .unwrap_or(false)
+    }
+
     /// 为当前场景挂上 sound 对象的播放器（已挂同一目录则不重复）。
     fn prepare_scene_audio(&mut self, dir: &str) {
         if !self.audio_allowed || self.audio_for.as_deref() == Some(dir) {
@@ -3561,11 +3966,12 @@ impl Wall {
         }
         self.audio_allowed = on;
         if !on {
-            if self.audio.is_some() {
+            if self.audio.is_some() || self.video_audio.is_some() {
                 println!("[音频] 当前输出不再负责壁纸声音 ⇒ 停止播放");
             }
             self.audio = None;
             self.audio_for = None;
+            self.video_audio = None;
             return;
         }
         println!("[音频] 当前输出开始负责播放壁纸声音");
@@ -3589,6 +3995,8 @@ impl Wall {
         if let Some(a) = self.audio.as_mut() {
             a.set_playing(!want_pause && self.sound_on);
         }
+        // 视频音轨跟视频同步（暂停冻结/Pause 时 SIGSTOP，恢复时续播；开关声音时收掉/对齐重起）
+        self.sync_video_audio();
     }
 
     /// 重画所有表面（换壁纸后）
@@ -3857,6 +4265,8 @@ impl Wall {
         }
         self.pending_apply = None;
         self.pending_rebuild = false;
+        // 换源先收掉上一路视频音轨/播放时钟（场景音轨在下面的分支里按场景目录重新挂）
+        self.reset_video_audio_state();
         // 显式换源 ⇒ 解除交帧冻结，先尝试出首帧（卡住就再冻）。
         self.clear_commit_stall("应用新壁纸");
         // 新源必须先出一帧（省电档下这一帧就是新的静态壁纸，出完再落 hold）。
@@ -3957,6 +4367,16 @@ impl Wall {
         if kind == "video" {
             self.video = None; // Drop 里 kill 掉旧 ffmpeg，不留孤儿
             self.video_path = Some(path.to_string());
+            let probe = video::probe_media(path);
+            self.video_has_audio = probe.has_audio;
+            self.video_duration = probe.duration;
+            self.video_source_fps = probe.fps;
+            if probe.has_audio {
+                println!(
+                    "[视频音频] 检测到音轨：时长 {:.2}s，源 {:.1} fps",
+                    probe.duration, probe.fps
+                );
+            }
             self.image_path = None;
             self.image = image::RgbaImage::new(1, 1);
         } else {
@@ -4043,6 +4463,7 @@ impl Wall {
             self.audio
                 .as_ref()
                 .map(|a| a.volume_pct())
+                .or_else(|| self.video_audio.as_ref().map(|a| a.volume_pct()))
                 .unwrap_or(self.scene_volume),
             serve::jesc(self.volume_stream.as_deref().unwrap_or("")),
             self.polls,
@@ -4058,8 +4479,8 @@ impl Wall {
             self.to_hist,
             self.due_asked,
             self.due_true,
-            self.audio.as_ref().map(|a| a.track_count()).unwrap_or(0),
-            self.audio.as_ref().map(|a| a.is_playing()).unwrap_or(false),
+            self.audio_track_count(),
+            self.audio_is_playing(),
             mouse_str,
             self.mouse_events,
             // 本次新增的鼠标诊断字段（来源 / 原始事件数 / 分项计数 / 输入区与绑定状态）
@@ -4197,6 +4618,22 @@ impl Wall {
     /// 再检查退出标志的，若立刻把标志清掉，旧线程会"复活"并拿**旧设备**重连 ⇒ 两路 parec
     /// 同时喂同一份频谱（`analyzed` 翻倍、还串了另一路的声音）。400ms 是保险值（实测旧线程 <50ms 退出）。
     fn switch_audio_sink(&mut self, spec: &str) -> Result<String, String> {
+        if we_scene_render::audio::remote_mode() {
+            // 远程广播模式：采集在 supervisor 那边，worker 只同步显示标签，不跑 pactl、
+            // 不重启采集。参数由 supervisor 先校验，这里只按字面量记录。
+            let s = spec.trim();
+            let sel = if s.is_empty() || s.eq_ignore_ascii_case("default") {
+                audio_sinks::SinkSel::Default
+            } else {
+                audio_sinks::SinkSel::Named(
+                    s.strip_suffix(".monitor").unwrap_or(s).to_string(),
+                )
+            };
+            self.audio_sink = sel.clone();
+            self.audio_sink_note = None;
+            std::env::set_var("WE_AUDIO_DEVICE", sel.device_env());
+            return Ok(sel.label());
+        }
         // 枚举失败 ⇒ 诚实降级（plan_sink 决定：default 照用 / id 拒绝 / 名字直接用）
         let (list, enum_err) = match audio_sinks::enumerate() {
             Ok(l) => (l, None),
@@ -4384,38 +4821,54 @@ impl Wall {
                     println!("[控制面] time_scale = {eff:.3}×（只乘场景时间：g_Time/粒子/网格动画；音频与鼠标不受影响）");
                 }
                 if let Some(v) = volume {
-                    // **场景音频音量**：只调**内核自己那条播放流**（per-stream）。
-                    // 系统 sink 的音量一个字都不动（用户 2026-10-22 的 bug：旧实现调的是
-                    // `set-sink-volume`，于是拖壁纸滑杆把整台机器的音量也改了）。
+                    // **壁纸音量**（场景配乐 / 视频音轨共用）：只调**内核自己那条播放流**
+                    // （per-stream）。系统 sink 的音量一个字都不动（用户 2026-10-22 的 bug：
+                    // 旧实现调的是 `set-sink-volume`，于是拖壁纸滑杆把整台机器的音量也改了）。
                     // 真正的 pactl 调用在音频音量线程上，这里只是记住值 + 排队（不卡控制面）。
                     self.scene_volume = audio_sinks::clamp_volume(v).unwrap_or(self.scene_volume);
-                    match self.audio.as_mut() {
-                        Some(a) => match a.set_volume(self.scene_volume) {
-                            Ok(()) => {
+                    let mut had = false;
+                    let mut label: Option<String> = None;
+                    let mut err: Option<String> = None;
+                    if let Some(a) = self.audio.as_mut() {
+                        had = true;
+                        match a.set_volume(self.scene_volume) {
+                            Ok(()) => label = a.live_stream_label(),
+                            Err(e) => err = Some(e),
+                        }
+                    }
+                    if let Some(a) = self.video_audio.as_mut() {
+                        had = true;
+                        match a.set_volume(self.scene_volume) {
+                            Ok(()) => label = a.live_stream_label(),
+                            Err(e) => err = Some(e),
+                        }
+                    }
+                    if had {
+                        match err {
+                            Some(e) => {
+                                println!("[控制面] 壁纸音频 {v:.1}% 失败：{e}");
+                                self.volume_stream = None;
+                                self.volume_note = Some(e);
+                            }
+                            None => {
                                 self.volume_note = None;
-                                self.volume_stream = a.live_stream_label();
+                                self.volume_stream = label;
                                 println!(
-                                    "[控制面] 场景音频 {}% ⇒ 按到自己那条播放流 {} 上（系统音量不动）",
+                                    "[控制面] 壁纸音频 {}% ⇒ 按到自己那条播放流 {} 上（系统音量不动）",
                                     self.scene_volume,
                                     self.volume_stream.as_deref().unwrap_or("(还没建好)")
                                 );
                             }
-                            Err(e) => {
-                                println!("[控制面] 场景音频 {v:.1}% 失败：{e}");
-                                self.volume_stream = None;
-                                self.volume_note = Some(e);
-                            }
-                        },
-                        None => {
-                            // 当前场景没有音轨（或还没挂上）：记住值，等音轨挂上时按它生效。
-                            // 这**不算错**：静音壁纸本来就没有可调的东西。
-                            println!(
-                                "[控制面] 场景音频 {}% 已记住（当前壁纸没有音轨，挂上后生效）",
-                                self.scene_volume
-                            );
-                            self.volume_note =
-                                Some("当前壁纸没有音轨：音量已记住，挂上带音频的壁纸后生效".into());
                         }
+                    } else {
+                        // 当前壁纸没有音轨（或还没挂上）：记住值，等音轨挂上时按它生效。
+                        // 这**不算错**：静音壁纸本来就没有可调的东西。
+                        println!(
+                            "[控制面] 壁纸音频 {}% 已记住（当前壁纸没有音轨，挂上后生效）",
+                            self.scene_volume
+                        );
+                        self.volume_note =
+                            Some("当前壁纸没有音轨：音量已记住，挂上带音频的壁纸后生效".into());
                     }
                 }
                 if let Some(v) = sound {
@@ -4616,6 +5069,33 @@ impl Wall {
                     false,
                 )
             }
+            serve::Cmd::AudioFeed {
+                bands,
+                left,
+                right,
+                generation,
+            } => {
+                // supervisor 单路采集/分析后广播下来：只写频谱原子，不采 PCM、不重建渲染器。
+                we_scene_render::audio::feed_remote(bands, left, right, generation);
+                (r#"{"ok":true}"#.to_string(), false)
+            }
+            serve::Cmd::AudioExport => {
+                // own 模式：supervisor 轮询音频归属 worker 的分析结果，再转发给其它屏幕。
+                let s = we_scene_render::audio::spectrum();
+                let (l, r) = we_scene_render::audio::channels();
+                (
+                    format!(
+                        "{{\"ok\":true,\"enabled\":{},\"static\":{},\"gen\":{},\"bands\":{},\"left\":{},\"right\":{}}}",
+                        we_scene_render::audio::enabled(),
+                        we_scene_render::audio::is_static(),
+                        s.generation,
+                        serve::f32_array_json(&s.bands),
+                        serve::f32_array_json(&l),
+                        serve::f32_array_json(&r)
+                    ),
+                    false,
+                )
+            }
             serve::Cmd::Audio {
                 on,
                 source,
@@ -4768,7 +5248,7 @@ impl Wall {
                     format!(
                         "{{\"ok\":true,\"output_audio\":{},\"audio_tracks\":{}}}",
                         self.audio_allowed,
-                        self.audio.as_ref().map(|a| a.track_count()).unwrap_or(0)
+                        self.audio_track_count()
                     ),
                     false,
                 )
@@ -4880,6 +5360,11 @@ impl Wall {
             self.video_gpu = None;
             self.vdec = None;
             self.video_commit_hold = false;
+            // 老路从文件开头重新解码 ⇒ 音轨/播放时钟一起归零，首帧上屏后再起
+            self.video_audio = None;
+            self.video_started = false;
+            self.video_clock.reset();
+            self.video_cur_rate = 1.0;
             self.spawn_shm_decoder(lw, lh);
         }
     }
@@ -5069,6 +5554,7 @@ impl Wall {
                 "[视频·0拷贝] 第一帧已上屏（{}）",
                 if hw { "VAAPI 硬解 ✓".to_string() } else { format!("软件解码：{why}") }
             );
+            self.start_video_playback();
         }
         if n == 1 || n % 60 == 0 {
             println!(
@@ -5118,6 +5604,9 @@ impl Wall {
             // 循环播放时不该走到这里；真到了说明解码器退了
             println!("[视频] 解码器退出（循环模式下不应发生）");
             self.video = None;
+            self.video_audio = None;
+            self.video_started = false;
+            self.video_clock.reset();
             return;
         }
         let wl_surface = self.surfaces[0].layer.wl_surface().clone();
@@ -5135,6 +5624,9 @@ impl Wall {
         self.surfaces[0].layer.commit();
         self.drop_retired();
         let n = self.video.as_ref().map(|d| d.frames()).unwrap_or(0);
+        if n == 1 {
+            self.start_video_playback();
+        }
         if n % 60 == 0 {
             println!("[视频] 已上屏 {n} 帧（{fw}x{fh} → 逻辑 {lw}x{lh}，GPU 缩放）");
         }
@@ -7399,7 +7891,7 @@ fn sleep_reason(f: &WindowFacts, mode: &str, legacy_max_flag: bool) -> Option<&'
 
 /// wlroots `zwlr_foreign_toplevel_handle_v1.state`：数组元素为本机字节序 u32。
 /// 0=maximized 1=minimized 2=activated 3=fullscreen（每次给完整状态集）。
-fn apply_wlr_states(f: &mut WindowFacts, raw: &[u8]) {
+fn apply_toplevel_states(f: &mut WindowFacts, raw: &[u8]) {
     f.fullscreen = false;
     f.maximized = false;
     f.activated = false;
@@ -7654,6 +8146,11 @@ impl Wall {
             }
             self.sync_decoder();
         }
+        // Low ↔ Normal 时 effective_fps 变了（视频配速/音轨倍率要跟着变）；Pause 路径
+        // 上面的 sync_decoder 已同步过，这里再调一次是幂等的。
+        if mode_changed {
+            self.sync_video_audio();
+        }
         // 交帧冻结的解除：窗口不再盖住壁纸 ⇒ 立即尝试恢复。
         if !self.any_window_covering() {
             self.clear_commit_stall("挡屏窗口已恢复");
@@ -7725,20 +8222,42 @@ mod sleep_tests {
     }
 
     #[test]
-    fn wlr_state_array_sets_and_clears_flags() {
+    fn toplevel_state_array_sets_and_clears_flags() {
         let mut f = WindowFacts::default();
         let mut raw = Vec::new();
         raw.extend_from_slice(&3u32.to_ne_bytes()); // fullscreen
         raw.extend_from_slice(&0u32.to_ne_bytes()); // maximized
         raw.extend_from_slice(&2u32.to_ne_bytes()); // activated
-        apply_wlr_states(&mut f, &raw);
+        apply_toplevel_states(&mut f, &raw);
         assert!(f.fullscreen);
         assert!(f.maximized);
         assert!(f.activated);
         assert!(!f.minimized);
         // 下一次 state 事件是完整集合：旧标记必须清掉
-        apply_wlr_states(&mut f, &[]);
+        apply_toplevel_states(&mut f, &[]);
         assert!(!f.fullscreen && !f.maximized && !f.activated && !f.minimized);
+    }
+
+    #[test]
+    fn cosmic_state_array_is_parsed_as_u32_values_not_bytes() {
+        let mut f = WindowFacts::default();
+        // 只有 activated（value 2）：字节是 [2,0,0,0]；旧实现把 0 字节当 maximized。
+        apply_toplevel_states(&mut f, &2u32.to_ne_bytes());
+        assert!(f.activated);
+        assert!(!f.maximized, "activated 的高零字节不能被误判为最大化");
+        assert!(!f.minimized && !f.fullscreen);
+        // 只有 fullscreen（value 3）也不能带出 maximized
+        apply_toplevel_states(&mut f, &3u32.to_ne_bytes());
+        assert!(f.fullscreen && !f.maximized);
+        // 完整集合：maximized(0) + activated(2)
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&0u32.to_ne_bytes());
+        raw.extend_from_slice(&2u32.to_ne_bytes());
+        apply_toplevel_states(&mut f, &raw);
+        assert!(f.maximized && f.activated && !f.fullscreen && !f.minimized);
+        // 不完整尾字节（畸形输入）不能 panic，也不能误置位
+        apply_toplevel_states(&mut f, &[0u8, 1, 2]);
+        assert!(!f.maximized && !f.minimized && !f.activated && !f.fullscreen);
     }
 
     #[test]
@@ -7878,7 +8397,7 @@ impl Dispatch<ct::zcosmic_toplevel_handle_v1::ZcosmicToplevelHandleV1, Arc<Mutex
         _: &Connection,
         _: &QueueHandle<Wall>,
     ) {
-        use ct::zcosmic_toplevel_handle_v1::{Event, State};
+        use ct::zcosmic_toplevel_handle_v1::Event;
         // 只在"窗口关了"这一刻立刻重算（关掉的可能正是挡屏那个）；
         // 其余事件只更新事实，重算统一等 info 的 done（一批发完，见上面的注释）
         let mut changed = false;
@@ -7888,20 +8407,14 @@ impl Dispatch<ct::zcosmic_toplevel_handle_v1::ZcosmicToplevelHandleV1, Arc<Mutex
                 Event::Title { title } => f.title = title,
                 Event::AppId { app_id } => f.app_id = app_id,
                 Event::State { state } => {
-                    // 这个事件给的是**完整状态集**（不是增量），所以先清空再设置
-                    f.fullscreen = false;
-                    f.maximized = false;
-                    f.activated = false;
-                    f.minimized = false;
-                    for raw in &state {
-                        match State::try_from(*raw as u32) {
-                            Ok(State::Fullscreen) => f.fullscreen = true,
-                            Ok(State::Maximized) => f.maximized = true,
-                            Ok(State::Activated) => f.activated = true,
-                            Ok(State::Minimized) => f.minimized = true,
-                            _ => {}
-                        }
-                    }
+                    // 这个事件给的是**完整状态集**（不是增量）：Wayland `array` 是
+                    // 原始字节流，里面是若干个 native-endian u32（0=maximized、
+                    // 1=minimized、2=activated、3=fullscreen），不是逐字节枚举！
+                    // 旧代码逐字节 `State::try_from(*raw as u32)` 读：每个 u32 的
+                    // 高 3 字节都是 0，于是 0 被当成 Maximized ⇒ 几乎任何带状态的
+                    // 窗口都被误判为最大化（部分遮挡永远轮不到、最大化选项反而
+                    // 控制了所有遮挡窗口）。与 wlroots 共用按 4 字节切分的解析。
+                    apply_toplevel_states(&mut f, &state);
                     println!(
                         "[状态] {:<28} fullscreen={:<5} maximized={:<5} activated={:<5} minimized={}",
                         if f.title.is_empty() { f.app_id.clone() } else { f.title.clone() },
@@ -8094,7 +8607,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Wall {
             }
             Event::State { state: raw } => {
                 let mut f = facts.lock().unwrap();
-                apply_wlr_states(&mut f, &raw);
+                apply_toplevel_states(&mut f, &raw);
                 println!(
                     "[状态] {:<28} fullscreen={:<5} maximized={:<5} activated={:<5} minimized={}",
                     if f.title.is_empty() { f.app_id.clone() } else { f.title.clone() },
@@ -8290,6 +8803,7 @@ mod policy_tests {
     #[test]
     fn policy_matrix_priority_and_modes() {
         let mut p = SleepPolicy::default();
+        assert_eq!(p.low_fps, 6, "低速档默认 6 fps（同时整除 24/30 与常见刷新率）");
         p.partial = SaveMode::Low;
         p.maximized = SaveMode::Pause;
         p.fullscreen = SaveMode::Terminate;
@@ -8357,6 +8871,31 @@ mod policy_tests {
         else {
             panic!()
         };
+    }
+
+    #[test]
+    fn video_tempo_rate_matches_zero_copy_pacing() {
+        assert!((video_tempo_rate(true, 25, 30.0) - 25.0 / 30.0).abs() < 1e-9);
+        assert_eq!(video_tempo_rate(true, 30, 30.0), 1.0);
+        assert_eq!(video_tempo_rate(true, 30, 30.2), 1.0, "±1% 内按 1.0，不用 atempo");
+        assert_eq!(video_tempo_rate(false, 25, 30.0), 1.0, "shm 老路始终 1.0");
+        assert_eq!(video_tempo_rate(true, 25, 0.0), 1.0, "未知源帧率回退 1.0");
+        assert_eq!(video_tempo_rate(true, 25, f64::NAN), 1.0);
+    }
+
+    #[test]
+    fn video_clock_advances_pauses_and_wraps() {
+        let t0 = std::time::Instant::now();
+        let mut c = VideoClock::default();
+        c.resume(t0);
+        c.advance(t0 + std::time::Duration::from_secs(2), 0.5, 4.0);
+        assert!((c.pos - 1.0).abs() < 1e-6, "2s × 0.5 should be 1.0s, got {}", c.pos);
+        c.pause();
+        c.advance(t0 + std::time::Duration::from_secs(10), 0.5, 4.0);
+        assert!((c.pos - 1.0).abs() < 1e-6, "paused clock must not advance");
+        c.resume(t0 + std::time::Duration::from_secs(10));
+        c.advance(t0 + std::time::Duration::from_secs(16), 0.5, 4.0);
+        assert!((c.pos - 0.0).abs() < 1e-6, "+3s wraps 4s duration to 0, got {}", c.pos);
     }
 
     #[test]

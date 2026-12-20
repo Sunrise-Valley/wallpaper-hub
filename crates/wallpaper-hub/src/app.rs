@@ -215,7 +215,7 @@ pub struct AppModel {
     /// 内核**播放速度**（场景时间倍率，0.25..3.0，默认 1.0）。滑杆拖动时每帧变一次，
     /// 出站队列按 key 合并 + 55 ms 节流（≤18 Hz），松手 `SliderRelease` 立刻放行终值。
     time_scale: f32,
-    /// 内核**场景音频音量**（0..100，默认 100%）。只调内核**自己那条播放流**的音量
+    /// 内核**壁纸音频音量**（0..100，默认 100%）。只调内核**自己那条播放流**的音量
     /// （per-stream），**不是**系统音量 —— 与系统音量条互不影响（用户 2026-10-22 的 bug）。
     music_vol: Option<f32>,
 
@@ -406,7 +406,7 @@ impl DownloadState {
 /// 只存在于**验收路径**上：每 10 ms 一拍推进一个值，和真拖动时滑杆回调产生的消息**同一条**。
 #[derive(Debug, Clone)]
 struct Drag {
-    /// 0 = 播放速度；1 = 场景音频音量
+    /// 0 = 播放速度；1 = 壁纸音频音量
     knob: u8,
     from: f32,
     to: f32,
@@ -611,7 +611,7 @@ pub enum Message {
     SetCardSize(usize),
     /// **播放速度**滑杆（0.25..3.0，步进 0.05）—— 只乘内核的场景时间
     TimeScaleSet(f32),
-    /// **场景音频音量**滑杆（0..100）—— 只调内核自己那条播放流，不动系统音量
+    /// **壁纸音频音量**滑杆（0..100）—— 只调内核自己那条播放流，不动系统音量
     MusicVolumeSet(f32),
     /// 任一滑杆**松手**：立刻放行出站队列里的终值（不等节流窗口）
     SliderRelease,
@@ -927,7 +927,7 @@ impl cosmic::Application for AppModel {
         // 验收专用（本机 Wayland 下没有输入模拟工具）：
         // --card-size 小|中|大|0..2 卡片档（走和「尺寸」滑杆**完全相同**的 Message）
         // --time-scale <0.25..3> 单次设播放速度（走 TimeScaleSet）
-        // --volume <0..100> 单次设场景音频音量（走 MusicVolumeSet）
+        // --volume <0..100> 单次设壁纸音频音量（走 MusicVolumeSet）
         // --drag-time-scale from:to[:steps] / --drag-volume from:to[:steps]
         // 按 10 ms 一拍连续喂同一个 Message（= 拖动），用来量**端到端**节流
         let arg_of = |name: &str| -> Option<String> {
@@ -1184,7 +1184,7 @@ impl cosmic::Application for AppModel {
             filter_fetch_mark: 0,
             discover_total: None,
             discover_queries: 0,
-            // 卡片尺寸 / 播放速度 / 场景音频音量（速度 1.0 = 参考口径；
+            // 卡片尺寸 / 播放速度 / 壁纸音频音量（速度 1.0 = 参考口径；
             // 音量默认 100% —— **不读**系统音量：那是别的东西，读进来就跟着 PC 的音量条跑了）
             card_idx: card_size_arg.unwrap_or(CARD_DEFAULT),
             drag_start: drag.as_ref().map(|_| {
@@ -2040,7 +2040,7 @@ impl cosmic::Application for AppModel {
                             self.config.fit_mode.clone()
                         };
                         native::request_async(native::cmd_set_fit(&fit));
-                        // 播放速度 / 场景音频音量也补一次（内核重启后不记得；音量按界面记的实际值）
+                        // 播放速度 / 壁纸音频音量也补一次（内核重启后不记得；音量按界面记的实际值）
                         native::request_async(native::cmd_set_time_scale(self.time_scale));
                         if let Some(v) = self.music_vol {
                             native::request_async(native::cmd_set_volume(v));
@@ -3452,9 +3452,9 @@ impl cosmic::Application for AppModel {
                 let line = native::cmd_set_volume(v);
                 eprintln!("[控制面] set volume={v:.0}");
                 if !native::request_async(line) {
-                    self.error = Some("内核没连上：场景音频音量这次只记在界面上".into());
+                    self.error = Some("内核没连上：壁纸音频音量这次只记在界面上".into());
                 }
-                self.native_note = Some(format!("场景音频 → {v:.0}%"));
+                self.native_note = Some(format!("壁纸音频 → {v:.0}%"));
             }
             // 松手：立刻放行队列里的终值（不等下一个 55 ms 窗口）。
             Message::SliderRelease => {
@@ -7187,7 +7187,7 @@ impl AppModel {
         rows = rows.push(self.engine_row_fit());
         // 2026-12-04：帧率也做成逐壁纸属性（壁纸文件 > 全局默认）。
         rows = rows.push(self.engine_row_fps());
-        // 用户 2026-10-21：「已安装壁纸的属性里加两个调节项」—— 播放速度 / 场景音频音量。
+        // 用户 2026-10-21：「已安装壁纸的属性里加两个调节项」—— 播放速度 / 壁纸音频音量。
         // 都是**内核运行时**旋钮（跟壁纸作者属性无关，也不落盘到 project.json）。
         rows = rows.push(self.engine_row_speed());
         rows = rows.push(self.engine_row_volume());
@@ -7596,7 +7596,7 @@ impl AppModel {
         )
     }
 
-    /// **引擎内置项**·场景音频音量：滑杆 0~100%（默认 100%）。
+    /// **引擎内置项**·壁纸音频音量：滑杆 0~100%（默认 100%）。
     ///
     /// 内核调的是**它自己那条播放流**的音量（per-stream，`pactl set-sink-input-volume`），
     /// **不是**系统音量 —— 拖它不会动 PC 的音量条（用户 2026-10-22 的 bug）。
@@ -7613,7 +7613,7 @@ impl AppModel {
         };
         we_ui::prop_row(
             Some("audio-volume-high-symbolic"),
-            "场景音频",
+            "壁纸音频",
             we_ui::slider_row(track.into(), text),
         )
     }
@@ -8513,7 +8513,7 @@ fn workshop_url(id: &str) -> String {
     format!("https://steamcommunity.com/sharedfiles/filedetails/?id={id}")
 }
 
-/// 「场景音频」滑杆的默认档：**100%**。
+/// 「壁纸音频」滑杆的默认档：**100%**。
 ///
 /// 以前这里是"启动读一次系统默认 sink 的实际音量"（`pactl get-sink-volume`）—— 错的口径：
 /// 滑杆调的是**壁纸自己那条播放流**（per-stream，内核侧 `pactl set-sink-input-volume`），
@@ -11322,7 +11322,7 @@ mod layout_tests {
         }
     }
 
-    /// 场景音频滑杆默认 = **100%**，且**不再**去读系统 sink 的音量（那会把 PC 音量拖进来）。
+    /// 壁纸音频滑杆默认 = **100%**，且**不再**去读系统 sink 的音量（那会把 PC 音量拖进来）。
     /// 用户 2026-10-22：「为什么软件调整声音后，PC 音量变了？」
     #[test]
     fn scene_volume_defaults_to_full_and_never_reads_the_sink() {
@@ -11915,13 +11915,12 @@ mod prop_tests {
     #[test]
     fn real_projects_have_no_meaningless_editable_controls() {
         // 本地库根目录（默认 `~/Pictures/Wallpapers`，旧 `~/Templates` 次级；"搬过家"的工坊内容照样找得到）
-        let base = crate::wp::library::roots(&[])
-            .into_iter()
-            .next()
-            .unwrap_or_default();
         let mut checked = 0;
         for id in ["2887537617", "3704273480"] {
-            let dir = base.join(id);
+            let Some(dir) = crate::wp::library::resolve_id(id) else {
+                eprintln!("跳过：本机没有 {id} 的 project.json");
+                continue;
+            };
             let Ok(js) = std::fs::read_to_string(dir.join("project.json")) else {
                 eprintln!("跳过：本机没有 {id} 的 project.json");
                 continue;
@@ -12046,16 +12045,15 @@ mod prop_tests {
     /// ⇒ 这条近似规则在真数据上就是错的，所以不能用。
     #[test]
     fn no_group_signal_so_author_bools_stay_independent() {
-        // 本地库根目录（默认 `~/Pictures/Wallpapers`，旧 `~/Templates` 次级；"搬过家"的工坊内容照样找得到）
-        let base = crate::wp::library::roots(&[])
-            .into_iter()
-            .next()
-            .unwrap_or_default();
-
-        let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&base)
-            .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect())
-            .unwrap_or_default();
+        // 本地库根目录（默认 `~/Pictures/Wallpapers`，旧 `~/Templates` 次级；内容可能分散在多个根）
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        for root in crate::wp::library::roots(&[]) {
+            if let Ok(rd) = std::fs::read_dir(&root) {
+                dirs.extend(rd.filter_map(|e| e.ok()).map(|e| e.path()));
+            }
+        }
         dirs.sort();
+        dirs.dedup();
 
         let mut projects = 0usize;
         let mut fields: std::collections::BTreeSet<String> = Default::default();
@@ -12132,7 +12130,11 @@ mod prop_tests {
         );
 
         // `测试场景`：那四个 bool 今天就是四个独立勾选框（没有任何合并），且五条 `condition` 全同
-        let pj = base.join("2564205376/project.json");
+        let Some(dir) = crate::wp::library::resolve_id("2564205376") else {
+            eprintln!("跳过 2564205376：本机没有它的 project.json");
+            return;
+        };
+        let pj = dir.join("project.json");
         let Ok(js) = std::fs::read_to_string(&pj) else {
             eprintln!("跳过 2564205376：本机没有它的 project.json");
             return;
@@ -12312,13 +12314,11 @@ mod prop_tests {
     /// 色盘 ⇒ 10 → 7，**两边都 +1，差仍为 3**），所以这条测试也是那两次改动的回归网。
     #[test]
     fn real_projects_gate_rows_by_condition() {
-        // 本地库根目录（默认 `~/Pictures/Wallpapers`，旧 `~/Templates` 次级；"搬过家"的工坊内容照样找得到）
-        let base = crate::wp::library::roots(&[])
-            .into_iter()
-            .next()
-            .unwrap_or_default();
-        fn props_of(base: &std::path::Path, id: &str) -> Option<Vec<Prop>> {
-            let js = std::fs::read_to_string(base.join(id).join("project.json")).ok()?;
+        // 本地库根目录（默认 `~/Pictures/Wallpapers`，旧 `~/Templates` 次级；内容可能分散在多个根）
+        let base = std::path::PathBuf::new();
+        fn props_of(_base: &std::path::Path, id: &str) -> Option<Vec<Prop>> {
+            let dir = crate::wp::library::resolve_id(id)?;
+            let js = std::fs::read_to_string(dir.join("project.json")).ok()?;
             let v: serde_json::Value = serde_json::from_str(&js).ok()?;
             let raw = v.get("general")?.get("properties")?;
             Some(parse_props(&serde_json::to_string(raw).ok()?))

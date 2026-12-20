@@ -20,7 +20,7 @@
 //! 音量设置跑在**自己的线程**上（[`VolWorker`]）：拖滑杆会连发很多条请求，`pactl`
 //! 每次要起子进程，还要在"流刚建出来"的时候重试 —— 放在渲染循环/控制面线程上就是卡帧。
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
@@ -297,6 +297,289 @@ impl Track {
     }
 }
 
+// ── 视频壁纸音轨（从视频文件的第一条音频流直出）─────────────────────────────────
+//
+// 和 scene 的 `sound` 对象不同，视频没有独立的播放列表文件：音轨就在视频容器里。
+// 管线与场景的「自播」模式一致：
+//   `ffmpeg (-stream_loop -1 [-ss <起播位置>] -i <视频> -vn -map 0:a:0 [-af atempo=…])`
+//       → 48kHz/立体声 f32le → 进程内复制线程（喂频谱分析）→ `pw-cat --playback --raw`
+// 音量同样只打我们自己那条流（`we.stream.id` → `pactl set-sink-input-volume`）。
+//
+// 两个关键点：
+// * **循环**：`-stream_loop -1` 让音频和视频一样无限循环；`-ss`（输入选项）只作用于
+//   第一轮，之后每次回绕都从文件开头播（ffmpeg 实测行为），正好对应视频回绕。
+// * **配速**：0 拷贝视频按目标 fps 逐帧推进（源 30fps / 目标 25fps ⇒ 视频放慢到
+//   0.833×）；音轨用 `atempo` 做同样的源秒/墙钟秒比例，保持音画同步。
+// 暂停/遮挡时对两个子进程发 SIGSTOP/SIGCONT（视频本身也冻结），位置不丢。
+
+/// ffmpeg 的 `atempo` 滤镜链：把音频按 `rate`（>1 加快、<1 放慢）变速。
+/// `atempo` 单个滤镜只接受 0.5..2.0 ⇒ 超出范围拆成多级串联；接近 1 就省略。
+fn atempo_filter(rate: f64) -> Option<String> {
+    if !rate.is_finite() || (rate - 1.0).abs() < 0.01 {
+        return None;
+    }
+    let mut r = rate.clamp(0.05, 20.0);
+    let mut parts: Vec<String> = Vec::new();
+    while r > 2.0 {
+        parts.push("atempo=2.0".into());
+        r /= 2.0;
+    }
+    while r < 0.5 {
+        parts.push("atempo=0.5".into());
+        r /= 0.5;
+    }
+    parts.push(format!("atempo={r:.4}"));
+    Some(parts.join(","))
+}
+
+/// 拼视频音轨的 ffmpeg 参数（纯函数，方便单测；末尾输出到 stdout 的 f32le PCM）。
+fn video_ffmpeg_args(path: &Path, offset_secs: f64, rate: f64) -> Vec<String> {
+    let mut a: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-nostdin".into(),
+        "-stream_loop".into(),
+        "-1".into(),
+    ];
+    if offset_secs.is_finite() && offset_secs > 0.05 {
+        a.push("-ss".into());
+        a.push(format!("{offset_secs:.3}"));
+    }
+    a.push("-i".into());
+    a.push(path.to_string_lossy().into_owned());
+    a.extend(
+        ["-vn", "-map", "0:a:0"]
+            .iter()
+            .map(|s| s.to_string()),
+    );
+    if let Some(af) = atempo_filter(rate) {
+        a.push("-af".into());
+        a.push(af);
+    }
+    a.extend(
+        ["-f", "f32le", "-ac", "2", "-ar", "48000", "-"]
+            .iter()
+            .map(|s| s.to_string()),
+    );
+    a
+}
+
+static VIDEO_AUDIO_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// 视频壁纸音轨播放器（一个视频一条流）。
+pub struct VideoAudio {
+    ff: Option<Child>,
+    pc: Option<Child>,
+    /// 当前是否被 SIGSTOP 冻结（视频本身暂停/遮挡时同步冻住）
+    paused: bool,
+    tag: String,
+    vol: Option<VolWorker>,
+    copy: Option<std::thread::JoinHandle<()>>,
+}
+
+impl VideoAudio {
+    /// 起视频音轨：`offset_secs` 是源媒体起播位置（秒），`rate` 是音画同步的
+    /// 变速倍率（源秒/墙钟秒），`volume_pct` 是用户壁纸音量（0..100）。
+    pub fn spawn(
+        path: &Path,
+        offset_secs: f64,
+        rate: f64,
+        volume_pct: f32,
+    ) -> Result<VideoAudio, String> {
+        use std::process::{Command, Stdio};
+        let tag = format!(
+            "we-video-{}",
+            VIDEO_AUDIO_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let mut ff_cmd = Command::new(crate::video::ffmpeg_bin());
+        crate::video::with_ffmpeg_env(&mut ff_cmd);
+        ff_cmd.args(video_ffmpeg_args(path, offset_secs, rate));
+        ff_cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut ff = ff_cmd.spawn().map_err(|e| format!("ffmpeg 起不来：{e}"))?;
+        let out = match ff.stdout.take() {
+            Some(o) => o,
+            None => {
+                let _ = ff.kill();
+                let _ = ff.wait();
+                return Err("拿不到 ffmpeg 的 stdout".into());
+            }
+        };
+        let mut pc_cmd = Command::new("pw-cat");
+        pc_cmd
+            .args([
+                "--playback", "--raw", "--rate", "48000", "--channels", "2", "--format", "f32",
+                "--volume", "1.000",
+            ])
+            .arg("-P")
+            .arg(format!("application.name={}", audio_sinks::APP_NAME))
+            .arg("-P")
+            .arg(format!("{}={tag}", audio_sinks::STREAM_TAG_KEY))
+            .arg("-P")
+            .arg(format!("application.process.id={}", std::process::id()))
+            .arg("-")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut pc = match pc_cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = ff.kill();
+                let _ = ff.wait();
+                return Err(format!("pw-cat 起不来：{e}"));
+            }
+        };
+        let sink = match pc.stdin.take() {
+            Some(s) => s,
+            None => {
+                let _ = pc.kill();
+                let _ = pc.wait();
+                let _ = ff.kill();
+                let _ = ff.wait();
+                return Err("拿不到 pw-cat 的 stdin".into());
+            }
+        };
+        let copy = std::thread::Builder::new()
+            .name("we-video-audio".into())
+            .spawn(move || video_copy_loop(out, sink))
+            .map_err(|e| {
+                let _ = pc.kill();
+                let _ = pc.wait();
+                let _ = ff.kill();
+                let _ = ff.wait();
+                format!("起不了视频音频复制线程：{e}")
+            })?;
+        let pct = audio_sinks::clamp_volume(volume_pct).unwrap_or(100.0);
+        let vol = match VolWorker::new("视频音频") {
+            Ok(w) => {
+                w.set_pct(pct);
+                w.ask(&tag);
+                Some(w)
+            }
+            Err(e) => {
+                eprintln!("[视频音频] {e} —— 音量滑杆这次不生效");
+                None
+            }
+        };
+        Ok(VideoAudio {
+            ff: Some(ff),
+            pc: Some(pc),
+            paused: false,
+            tag,
+            vol,
+            copy: Some(copy),
+        })
+    }
+
+    pub fn alive(&mut self) -> bool {
+        let ff_dead = match self.ff.as_mut() {
+            Some(c) => !matches!(c.try_wait(), Ok(None)),
+            None => true,
+        };
+        if ff_dead {
+            return false;
+        }
+        let pc_dead = match self.pc.as_mut() {
+            Some(c) => !matches!(c.try_wait(), Ok(None)),
+            None => true,
+        };
+        !pc_dead
+    }
+
+    /// 跟随视频冻结/恢复（SIGSTOP/SIGCONT）。视频没继续走时保持原位置。
+    pub fn set_playing(&mut self, on: bool) {
+        let want_pause = !on;
+        if self.paused == want_pause {
+            return;
+        }
+        self.paused = want_pause;
+        let sig = if want_pause { libc::SIGSTOP } else { libc::SIGCONT };
+        // 暂停：先停播放端（立刻静音）再停解码端；恢复：先解再播。
+        let (first, second) = if want_pause {
+            (&self.pc, &self.ff)
+        } else {
+            (&self.ff, &self.pc)
+        };
+        for c in [first, second].into_iter().flatten() {
+            unsafe {
+                libc::kill(c.id() as i32, sig);
+            }
+        }
+    }
+
+    pub fn is_playing(&self) -> bool {
+        !self.paused
+    }
+
+    /// 壁纸音量（0..100，用户滑杆）：只打我们自己这条流。
+    pub fn set_volume(&mut self, percent: f32) -> Result<(), String> {
+        let pct = audio_sinks::clamp_volume(percent)?;
+        match self.vol.as_ref() {
+            Some(w) => {
+                w.set_pct(pct);
+                w.ask(&self.tag);
+                Ok(())
+            }
+            None => Err("音量线程没起来，视频音频音量这次没落地".into()),
+        }
+    }
+
+    pub fn volume_pct(&self) -> f32 {
+        self.vol.as_ref().map(|w| w.pct()).unwrap_or(100.0)
+    }
+
+    pub fn live_stream_label(&self) -> Option<String> {
+        audio_sinks::find_stream(&self.tag).map(|s| format!("#{}", s.index))
+    }
+
+    fn stop(&mut self) {
+        // 先杀播放端让复制线程的写端断开，再杀解码端；全部 kill 后 join 绝不会卡住。
+        if let Some(mut c) = self.pc.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if let Some(mut c) = self.ff.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if let Some(j) = self.copy.take() {
+            let _ = j.join();
+        }
+        self.paused = false;
+    }
+}
+
+impl Drop for VideoAudio {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// 复制 ffmpeg stdout 的 PCM 到 pw-cat stdin（同一份字节顺手喂频谱分析）。
+fn video_copy_loop(mut out: std::process::ChildStdout, mut sink: std::process::ChildStdin) {
+    let mut buf = vec![0u8; 16384];
+    let mut pcm: Vec<f32> = Vec::with_capacity(4096);
+    loop {
+        let n = match out.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        pcm.clear();
+        for c in buf[..n - (n % 4)].chunks_exact(4) {
+            pcm.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+        }
+        we_scene_render::audio::feed_pcm(&pcm, None);
+        if sink.write_all(&buf[..n]).is_err() {
+            break;
+        }
+    }
+}
+
 // ── 场景音频音量的落地线程 ─────────────────────────────────────────────────────
 //
 // 一个通道 + 一个线程：请求里只有 **tag**（哪条流），百分比从共享的 `pct` 里读 ——
@@ -304,22 +587,28 @@ impl Track {
 // 拿到的就是**当前**音量，不会用到排队时的旧值。
 struct VolWorker {
     tx: Option<std::sync::mpsc::Sender<String>>,
-    /// 当前场景音量（千分之一百分比，`AtomicU32` 免得加锁；默认 100%）
+    /// 当前壁纸音量（千分之一百分比，`AtomicU32` 免得加锁；默认 100%）
     pct: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// Drop 后置位：线程里正在重试的那条请求别再打"没生效"的日志
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
 impl VolWorker {
-    fn new() -> Result<VolWorker, String> {
-        use std::sync::atomic::AtomicU32;
+    fn new(label: &'static str) -> Result<VolWorker, String> {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
         use std::sync::Arc;
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         let pct = Arc::new(AtomicU32::new(100_000));
-        let p = pct.clone();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (p, s) = (pct.clone(), stopped.clone());
         let join = std::thread::Builder::new()
             .name("we-audio-vol".into())
             .spawn(move || {
                 while let Ok(first) = rx.recv() {
+                    if s.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let mut tags = vec![first];
                     // 合一下连发（拖滑杆）：等一小会儿，把同一拍的请求按 tag 去重
                     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -328,13 +617,21 @@ impl VolWorker {
                             tags.push(t);
                         }
                     }
-                    let pct = p.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
+                    let pct = p.load(Ordering::Relaxed) as f32 / 1000.0;
                     for tag in tags {
-                        match audio_sinks::set_stream_volume(&tag, pct) {
-                            Ok((index, actual)) => println!(
-                                "[音频] 场景音频 {pct:.0}% ⇒ 流 #{index} 实际 {actual:.0}%（只改这条流；系统音量不动）"
+                        if s.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        match audio_sinks::set_stream_volume_until(&tag, pct, Some(&s)) {
+                            Ok(Some((index, actual))) => println!(
+                                "[音频] {label} {pct:.0}% ⇒ 流 #{index} 实际 {actual:.0}%（只改这条流；系统音量不动）"
                             ),
-                            Err(e) => println!("[音频] 场景音频 {pct:.0}% 没生效：{e}"),
+                            Ok(None) => break,
+                            Err(e) => {
+                                if !s.load(Ordering::Relaxed) {
+                                    println!("[音频] {label} {pct:.0}% 没生效：{e}");
+                                }
+                            }
                         }
                     }
                 }
@@ -343,6 +640,7 @@ impl VolWorker {
         Ok(VolWorker {
             tx: Some(tx),
             pct,
+            stopped,
             join: Some(join),
         })
     }
@@ -366,7 +664,11 @@ impl VolWorker {
 
 impl Drop for VolWorker {
     fn drop(&mut self) {
-        // 先扔掉发送端（`recv` 才会返回 Err 让线程退出），再 join —— 反过来会死等
+        // 先置停止位（让 `set_stream_volume_until` 的 50ms 重试立即中断）+ 扔掉发送端
+        // （`recv` 才会返回 Err 让线程退出），再 join。这样换源/关声音最多等一拍，
+        // 不会卡满 1s；旧 tag 的请求也绝不会拖到下一个壁纸的流上。
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.tx = None;
         if let Some(j) = self.join.take() {
             let _ = j.join();
@@ -490,7 +792,7 @@ impl Player {
             rnd: 0x9e3779b9,
             spawned_once: false,
             // 音量线程起不来不该让整条壁纸没声音：记一笔，`--volume` 那条老路照走
-            vol: match VolWorker::new() {
+            vol: match VolWorker::new("场景音频") {
                 Ok(w) => Some(w),
                 Err(e) => {
                     eprintln!("[音频] {e} —— 场景音频音量滑杆这次不生效（只保留壁纸自己的音量）");
@@ -686,5 +988,41 @@ mod tests {
     fn no_files_means_no_next() {
         assert_eq!(Mode::Loop.next_index(0, 0, 1), None);
         assert_eq!(Mode::Random.next_index(0, 0, 1), None);
+    }
+
+    #[test]
+    fn atempo_filter_matches_rate_and_chains_out_of_range() {
+        assert_eq!(atempo_filter(1.0), None);
+        assert_eq!(atempo_filter(1.005), None, "接近 1 不动");
+        assert_eq!(atempo_filter(f64::NAN), None);
+        assert_eq!(atempo_filter(0.5).as_deref(), Some("atempo=0.5000"));
+        assert_eq!(atempo_filter(2.0).as_deref(), Some("atempo=2.0000"));
+        assert_eq!(
+            atempo_filter(4.0).as_deref(),
+            Some("atempo=2.0,atempo=2.0000")
+        );
+        assert_eq!(
+            atempo_filter(0.25).as_deref(),
+            Some("atempo=0.5,atempo=0.5000")
+        );
+        // 0.8333× = 25fps 目标 / 30fps 源
+        assert_eq!(atempo_filter(25.0 / 30.0).as_deref(), Some("atempo=0.8333"));
+    }
+
+    #[test]
+    fn video_ffmpeg_args_seek_loop_and_audio_only() {
+        let args = video_ffmpeg_args(Path::new("/tmp/clip.mp4"), 0.0, 1.0);
+        assert!(args.windows(2).any(|w| w == ["-stream_loop", "-1"]));
+        assert!(!args.iter().any(|a| a == "-ss"), "0 起播不写 -ss");
+        assert!(!args.iter().any(|a| a == "-af"));
+        assert!(args.windows(3).any(|w| w == ["-map", "0:a:0", "-f"] || w == ["-vn", "-map", "0:a:0"]));
+        assert_eq!(&args[args.len() - 7..], &["-f", "f32le", "-ac", "2", "-ar", "48000", "-"].map(String::from));
+        assert_eq!(args.iter().position(|a| a == "-i"), Some(args.iter().position(|a| a == "-stream_loop").unwrap() + 2));
+        let args = video_ffmpeg_args(Path::new("/tmp/clip.mp4"), 2.5, 25.0 / 30.0);
+        let ss = args.iter().position(|a| a == "-ss").unwrap();
+        assert_eq!(args[ss + 1], "2.500");
+        assert!(ss < args.iter().position(|a| a == "-i").unwrap(), "-ss 是输入选项");
+        let af = args.iter().position(|a| a == "-af").unwrap();
+        assert_eq!(args[af + 1], "atempo=0.8333");
     }
 }

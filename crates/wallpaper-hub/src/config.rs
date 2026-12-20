@@ -136,7 +136,7 @@ impl Default for Config {
             sleep_maximized: "normal".into(),
             sleep_fullscreen: "pause".into(),
             sleep_lock: "pause".into(),
-            sleep_low_fps: 5,
+            sleep_low_fps: 6,
             sleep_partial_percent: 30,
             sound_owner: String::new(),
         }
@@ -516,6 +516,7 @@ mod tests {
     fn default_fps_is_25_and_range_is_24_to_60() {
         let d = Config::default();
         assert_eq!(d.default_fps, 25, "全新配置的全局默认必须是 25");
+        assert_eq!(d.sleep_low_fps, 6, "低速档默认 6 fps（同时整除 24/30 与常见刷新率）");
         assert_eq!(clamp_fps(1), 24);
         assert_eq!(clamp_fps(15), 24);
         assert_eq!(clamp_fps(25), 25);

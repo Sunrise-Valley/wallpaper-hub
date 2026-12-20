@@ -42,7 +42,7 @@ WebView.**
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub main window: installed wallpapers with details and properties">
 </p>
 
-**Version:** 1.1.11 ·
+**Version:** 1.1.12 ·
 [Website](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -85,12 +85,12 @@ glibc ≥ 2.39), from [Releases](https://github.com/Sunrise-Valley/wallpaper-hub
 
 | System | Package | Notes |
 |---|---|---|
-| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.11_amd64.deb` | apt-family universal package; no system ffmpeg/libav required |
-| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.11-1.x86_64.rpm` | dnf/zypper-family universal package; same bundled FFmpeg |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.12_amd64.deb` | apt-family universal package; no system ffmpeg/libav required |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.12-1.x86_64.rpm` | dnf/zypper-family universal package; same bundled FFmpeg |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.11_amd64.deb
-# or: sudo dnf install ./wallpaper-hub-1.1.11-1.x86_64.rpm
+sudo apt install ./wallpaper-hub_1.1.12_amd64.deb
+# or: sudo dnf install ./wallpaper-hub-1.1.12-1.x86_64.rpm
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
@@ -132,8 +132,10 @@ or run `packaging/build-deb.sh` / `packaging/build-rpm.sh`.
 - **Video/image**: private bundled FFmpeg (LGPL, no system ffmpeg required) with optional in-process VAAPI zero-copy; images keep
   their aspect ratio.
 - **Video textures**: MP4 payloads embedded in `.tex` files decode frame by frame on the
-  scene clock and upload as dynamic textures (`WE_VIDEO_TEX=0` disables).
-- **Audio response**: 16-band PipeWire/PulseAudio spectrum.
+  scene clock and upload as dynamic textures, preferring VAAPI hardware decoding with a
+  software fallback (`WE_VIDEO_TEX=0` disables, `WE_VTEX_HW=0` forces software).
+- **Audio response**: 16-band PipeWire/PulseAudio spectrum; on multi-monitor setups the
+  supervisor captures once and broadcasts the spectrum to every screen.
 - **Occlusion sleep**: fullscreen windows/lock screen stop rendering and pause ffmpeg;
   CPU usage drops close to zero. Supported on COSMIC, wlroots (sway / Hyprland / Wayfire)
   and KDE Plasma (KWin), evaluated independently per output on multi-screen setups.
@@ -160,9 +162,9 @@ or run `packaging/build-deb.sh` / `packaging/build-rpm.sh`.
   wallpaper (`status.screens` / control-plane `outputs` targets). Each output renders,
   paces and sleep-gates independently; spanning a single wallpaper across outputs is
   available from Settings → Displays or `we-ctl span`; per-screen property overrides are
-  not implemented yet; scene soundtracks play from the primary output only by default,
-  with a Settings → Audio option to assign another output as the single audio owner
-  (falling back to primary if it disconnects); video wallpaper audio is not played yet.
+  not implemented yet; scene soundtracks and video audio tracks play from the primary
+  output only by default, with a Settings → Audio option to assign another output as the
+  single audio owner (falling back to primary if it disconnects).
 - Some scenes reference built-in shaders/models. Official Wallpaper Engine built-in
   assets are **not bundled** in this repository or its packages: they are read at
   runtime from a locally installed Wallpaper Engine (Steam app 431960). The renderer
@@ -175,8 +177,9 @@ or run `packaging/build-deb.sh` / `packaging/build-rpm.sh`.
   `scene.pkg`; if something is genuinely missing, the Downloads page and the
   wallpaper's property page offer a download shortcut for the referenced item. Nothing
   is downloaded automatically and no items are subscribed.
-- Embedded MP4 video textures use software per-frame decoding and cost one background
-  decode thread plus a small amount of GPU memory.
+- Embedded MP4 video textures prefer VAAPI hardware decoding and fall back to software
+  per-frame decoding when the device or bitstream is unsupported; they cost one
+  background decode thread plus a small amount of GPU memory.
 - Downloads perform structural validation only, not antivirus scanning; see
   [Security](docs/SECURITY.md) for the threat model.
 

@@ -356,10 +356,24 @@ pub fn clamp_volume(percent: f32) -> Result<f32, String> {
 /// 流刚起时可能还不在 `pactl` 的表里（`pw-play` 建节点要几十毫秒）⇒ 有界重试
 /// （`STREAM_WAIT_TRIES` × 50 ms ≈ 1 s）。等不到就**如实报错返回**（不静默当成功）：
 /// 调用方是音频音量线程，不卡渲染、不卡控制面。
-pub fn set_stream_volume(tag: &str, percent: f32) -> Result<(u32, f32), String> {
+/// 等待流出现并设置它的音量；等待期间允许用 `cancel` 中断：
+/// 返回 `Ok(None)` 表示被取消（调用方正在换源/关声音，不必再等满 1 秒重试）。
+pub fn set_stream_volume_until(
+    tag: &str,
+    percent: f32,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Option<(u32, f32)>, String> {
     let pct = clamp_volume(percent)?;
+    let cancelled = || {
+        cancel
+            .map(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+            .unwrap_or(false)
+    };
     let mut found = None;
     for attempt in 0..STREAM_WAIT_TRIES {
+        if cancelled() {
+            return Ok(None);
+        }
         if let Some(s) = find_stream(tag) {
             found = Some(s);
             break;
@@ -367,6 +381,9 @@ pub fn set_stream_volume(tag: &str, percent: f32) -> Result<(u32, f32), String> 
         if attempt + 1 < STREAM_WAIT_TRIES {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+    if cancelled() {
+        return Ok(None);
     }
     let Some(s) = found else {
         return Err(format!(
@@ -390,7 +407,7 @@ pub fn set_stream_volume(tag: &str, percent: f32) -> Result<(u32, f32), String> 
     }
     // 回读：读不到就报请求值（已经设成功了，只是表刷得慢）
     let actual = read_stream_volume(tag).unwrap_or(pct);
-    Ok((s.index, actual))
+    Ok(Some((s.index, actual)))
 }
 
 /// `pactl` 的百分比是**每声道**的；这里给单测用的样本文本。
@@ -754,7 +771,16 @@ Sink Input #2153
         assert_eq!(clamp_volume(40.0), Ok(40.0));
         assert!(clamp_volume(f32::NAN).is_err(), "NaN 必须报错");
         // 夹取在**跑 pactl 之前**就做完 ⇒ 非法值一个子进程都不起（这里 tag 是假的也不会卡 1 秒）
-        assert!(set_stream_volume("no-such-tag", f32::NAN).is_err());
+        assert!(set_stream_volume_until("no-such-tag", f32::NAN, None).is_err());
+    }
+
+    #[test]
+    fn cancelled_stream_volume_lookup_returns_none_without_waiting() {
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let t0 = std::time::Instant::now();
+        let r = set_stream_volume_until("no-such-tag", 50.0, Some(&cancel));
+        assert_eq!(r, Ok(None));
+        assert!(t0.elapsed() < std::time::Duration::from_millis(500), "取消应立即返回");
     }
 
     /// 音量只打 **sink-input**，绝不打 sink 本身（用户 2026-10-22 的 bug：改壁纸音量把 PC 音量也改了）。

@@ -4,6 +4,40 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.12] - 2026-12-20
+
+功能版本：视频壁纸音轨、多屏频谱单路采集广播、渲染器采样/视频贴图硬解/粒子子层参数补齐，以及 COSMIC 遮挡状态解析修复。
+
+### Changed — 低速模式默认帧率 5 → 6
+
+* 「省电」低速模式默认帧率上限由 5 fps 调整为 6 fps：6 同时整除常见素材帧率 24/30/48/60（每 4/5/8/10 帧取一帧），并且整除 60/90/120/144/180/240/300/360 Hz（整数个刷新/帧）；相比 5 fps 只多 20% 渲染次数，比 8 fps 更省且对 30 fps 素材同样整齐。165 Hz 屏会吸附到 28 个刷新（≈5.89 fps）；偏好 24 fps 素材更细采样时仍可在「设置 → 省电」调到 8（120/144/240 Hz 上精确，60/165/180 Hz 会吸附）。已有配置中保存过的数值保持不变，可用 ±1 调整。
+
+### Added — 音频频谱单路采集、多屏广播
+
+* 多屏频谱改为由 supervisor 统一采集/分析一次，再通过内部 `audio_feed` 命令广播给所有 worker：worker 带 `WE_AUDIO_REMOTE=1` 启动，不再各自 spawn `parec`；每 16 段平均谱 + 左右声道（`g_AudioSpectrum16Left/Right`）约 30 Hz 同步下发，`audio_export` 用于 `own` 模式从音频归属 worker 取谱后转发。
+* `audio` 命令的 sink 切换、sink 枚举和顶层 `status.audio` / `status.audio_sink` 都由 supervisor 集中处理；静态频谱（`bands`）仍广播给全部 worker；新拉起或热插拔的 worker 会自动重放当前音频状态并补发当前频谱。
+* 采集线程加入代次号：切换 source（monitor/own/off）或 sink 时旧 `parec` 线程立即失效，不会复活成第二路采集。
+* 测试：新增 `feed_remote`、协议解析、广播行组装和状态注入单测；mock-wl 双输出集成验证只存在 supervisor 下 1 个 `parec`、两 worker 收到相同频谱、sink 切换/own 模式/静态频谱/关闭清理均正常。
+
+### Added — 渲染器核心能力补全
+
+* `.tex` 采样状态按头部 `flags` 完整落地：`bit0 = noInterpolation` → `GL_NEAREST`，`bit1 = clampUVs` 决定 `CLAMP_TO_EDGE`/`REPEAT`；此前只处理 wrap、过滤恒为 LINEAR。包内/跨件/内置资源/粒子/视频贴图所有上传路径统一走同一采样规则，`WE_TEX_FLAGS=0` 仍可整体回退旧行为。
+* `.tex` 内嵌 MP4 视频贴图优先用 VAAPI 硬解（GPU 解码后回读 NV12 再转 RGBA），设备/格式不可用或解码失败时自动回退软件解码；日志标明「VAAPI 硬解」/「软件解码」，`WE_VTEX_HW=0` 可强制软件做 A/B。实测场景 `3704273480` 两路径渲染结果逐像素一致。
+* 粒子 `children[]` 补齐子实例变换与触发参数：`origin`（场景像素偏移）、`angles`（并入方向空间）、`scale`（连乘对象缩放/发射器偏移）、`probability`（按父粒子 id 确定性门控事件子层）；事件子层 `eventspawn/eventfollow/eventdeath`、`inherit*fromevent` 与 MDL 动画/挂接此前已实现，同时清理了过时的「未实现」注释。
+* 测试：新增 `noInterpolation`/采样选择、`audio_feed` 同类协议、粒子子层字段解析/概率门控/偏移及 VAAPI 视频贴图解析单测；`we-scene-render` 351 passed，`we-native` 138 passed。
+
+### Added — 视频壁纸音轨
+
+* 视频壁纸现在播放视频文件的第一条音频流：ffmpeg 解码为 48 kHz 立体声后经 `pw-cat` 输出，`-stream_loop -1` 与视频同步循环；首帧上屏后才启动音轨，不拖慢首帧。
+* 沿用壁纸音频的单路语义：默认主屏单路，可在「设置 → 音频」指定其它已连接输出；`set sound=off` 静音；手动暂停 / 遮挡暂停通过 SIGSTOP/SIGCONT 与视频一起冻结并原位恢复；`terminate` 释放资源；切换声音开关或声音归属、以及配速变化时按视频播放时钟 seek 对齐后重起。
+* 音量沿用壁纸音量（属性面板标签由「场景音频」改为「壁纸音频」），仍只作用于内核自己的 PipeWire 流（`pactl set-sink-input-volume`），不碰系统音量；状态 `audio_tracks` / `audio_playing` / `volume` 同时反映视频音轨，无音轨的视频不启动音频进程。
+* 0 拷贝视频按目标 fps 逐帧推进（例如源 30 fps、目标 25 fps）时音轨用 `atempo` 按同一倍率变速，保持音画同步。
+* 测试：新增 `atempo` / ffmpeg 参数单测；mock-wl 集成测试覆盖视频音轨起播、音量、暂停恢复、开关声音、切换视频与静音视频清理，以及双屏声音归属切换/回退（含实际 PipeWire 流检查）。
+
+### Fixed — COSMIC 遮挡状态解析
+
+* 修复 COSMIC（`zcosmic_toplevel_handle_v1`）窗口状态数组按字节而不是按 32 位值解析的问题：每个 u32 的高 3 个零字节被误认成 `maximized`，导致几乎所有普通窗口都被判定为「最大化窗口」，部分遮挡几乎无法命中，且修改「最大化窗口」动作会影响实际被区域遮挡的窗口。现与 wlroots 共用按 4 字节切分的状态数组解析，并补回归单测。
+
 ## [1.1.11] - 2026-12-20
 
 功能版本：Smart Scenes 新增日出日落与系统深浅色条件；多屏壁纸声音可指定输出屏幕（默认仍主屏单路）。
@@ -1071,6 +1105,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[1.1.12]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.11...v1.1.12
 [1.1.11]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.10...v1.1.11
 [1.1.10]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.9...v1.1.10
 [1.1.9]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.8...v1.1.9

@@ -48,13 +48,18 @@ double wv_fps(WvDecoder *d);
 int wv_hw(WvDecoder *d);        /* 1 = 真走的 VAAPI 硬解 */
 const char *wv_hw_err(WvDecoder *d);  /* 没走成硬解的原因（空串 = 没出错） */
 
-/* ── `.tex` 内嵌 MP4 视频贴图：内存里的 MP4 → RGBA 帧（软件解码） ──────────
+/* ── `.tex` 内嵌 MP4 视频贴图：内存里的 MP4 → RGBA 帧（优先 VAAPI 硬解，失败回退软件） ──
  * 与上面视频壁纸的 0 拷贝路无关：贴图需要 CPU 侧 RGBA 供逐帧 glTexSubImage2D。
  * 输入字节由调用方持有到 wv_vtex_close 之后（用自定义 AVIO 从内存读，不落盘）。 */
 typedef struct WvVideoTex WvVideoTex;
 
-/* 解析内存里的 MP4；失败返回 NULL 并写 err */
+/* 解析内存里的 MP4；失败返回 NULL 并写 err。默认优先尝试 VAAPI，设备/格式不可用则用软件解码。 */
 WvVideoTex *wv_vtex_open(const unsigned char *data, int len, char *err, int errlen);
+/* 同 wv_vtex_open，但 allow_hw=0 强制软件解码（硬解传输失败时的运行时回退用）。 */
+WvVideoTex *wv_vtex_open_mode(const unsigned char *data, int len, int allow_hw,
+                              char *err, int errlen);
+/* 1 = 最近解出的帧走的是 VAAPI 硬解；0 = 软件 */
+int wv_vtex_hw(WvVideoTex *v);
 void wv_vtex_close(WvVideoTex *v);
 /* 流信息；成功返回 0。frames 来自容器 nb_frames，缺省按 duration×fps 估算 */
 int wv_vtex_info(WvVideoTex *v, int *width, int *height, double *fps, int *frames,

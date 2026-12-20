@@ -1226,10 +1226,11 @@ impl InheritCfg {
 
 /// 预设的 `children[]` 条目（WE 的**子粒子系统**）。
 ///
-/// `type` 缺省 = `static`：在**父对象原点**建一个子实例、按子预设自己的 `rate` 持续发射
-/// （实现的 `type{"static"}` +
-/// 的 STATIC 分支只建 1 个实例）。`eventspawn` / `eventfollow` / `eventdeath`（每颗父粒子
-/// 生成一个子实例并跟随/死亡释放）**尚未实现** —— 见 `lib.rs` 里建子层处的注释。
+/// `type` 缺省 = `static`：在**父对象原点**（+ `origin` 偏移）建一个子实例、按子预设
+/// 自己的 `rate` 持续发射（只建 1 个实例）。`eventspawn` / `eventfollow` / `eventdeath`：
+/// 每颗父粒子生成一个子实例并跟随/死亡释放（见 `ParticleSystem::event_emit`）。
+/// `origin` / `angles` / `scale` 是子实例相对父对象的额外变换；`probability` 控制事件
+/// 子层每个父粒子是否生成子实例（确定性门控，0..1）；`maxcount` 是事件子层的实例上限。
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct ParticleChild {
@@ -1241,10 +1242,28 @@ pub struct ParticleChild {
     pub r#type: String,
     #[serde(default, deserialize_with = "de_f32_lenient")]
     pub maxcount: f32,
+    /// 子实例相对父对象原点的偏移（场景像素，未镜像）。
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    pub origin: String,
+    /// 子实例的欧拉旋转（度？与场景对象 `angles` 一样按弧度使用；`0 0 0` = 不转）。
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    pub angles: String,
+    /// 子实例的缩放（乘到父对象 scale / 粒子尺寸 / 运动上；缺省 `1 1 1`）。
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    pub scale: String,
+    /// 事件子层每个父粒子的触发概率（缺省 1.0；0 = 不生成）。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub probability: Option<f32>,
+    /// 子预设控制点起始下标（目前仅解析保留）。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub controlpointstartindex: Option<f32>,
+    /// 子层标志位（目前仅解析保留）。
+    #[serde(default, deserialize_with = "de_f32_opt_lenient")]
+    pub flags: Option<f32>,
 }
 
 impl ParticleChild {
-    /// 本实现只支持 `static`（缺省也算 static）；`event*` 型返回 false。
+    /// 只支持 static 与三种 event 类型；未知类型返回 false（调用方打日志跳过）。
     pub fn is_static(&self) -> bool {
         matches!(self.r#type.as_str(), "" | "static")
     }
@@ -1257,6 +1276,41 @@ impl ParticleChild {
             "eventdeath" => Some(EventKind::Death),
             _ => None,
         }
+    }
+
+    fn vec3_field(&self, raw: &str, default: [f32; 3], scalar_fill: bool) -> [f32; 3] {
+        let t = raw.trim();
+        if t.is_empty() {
+            return default;
+        }
+        if let Some(v) = we_scene::scene::parse_vec3(t) {
+            return [v[0], v[1], v[2]];
+        }
+        let vals: Vec<f32> = t
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter_map(|x| x.parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .collect();
+        match vals.len() {
+            0 => default,
+            1 if scalar_fill => [vals[0], vals[0], vals[0]],
+            1 => [vals[0], default[1], default[2]],
+            2 => [vals[0], vals[1], default[2]],
+            _ => [vals[0], vals[1], vals[2]],
+        }
+    }
+
+    pub fn origin_vec(&self) -> [f32; 3] {
+        self.vec3_field(&self.origin, [0.0, 0.0, 0.0], false)
+    }
+    pub fn angles_vec(&self) -> [f32; 3] {
+        self.vec3_field(&self.angles, [0.0, 0.0, 0.0], false)
+    }
+    pub fn scale_vec(&self) -> [f32; 3] {
+        self.vec3_field(&self.scale, [1.0, 1.0, 1.0], true)
+    }
+    pub fn probability(&self) -> f32 {
+        self.probability.unwrap_or(1.0).clamp(0.0, 1.0)
     }
 }
 
@@ -2645,8 +2699,8 @@ pub struct ParticleSystem {
     ///
     /// 默认 `[1,1]` = **发射点局部偏移不乘对象的 sprite scale**（WE 语义：对象 `scale`
     /// 只是精灵尺寸倍率；实现把
-    /// `ParticleChild::origin` 注释成 "a WE world-pixel offset"，子粒子还要**预除**父 scale
-    /// 才能抵消节点缩放）。旧行为（乘 `self.scale`）用 `WE_PARTICLE_EMITTER_SCALE=0` 回退。
+    /// `children[].origin` 是场景像素偏移（子层本身不乘这层对象 scale；见 lib.rs）。
+    /// 旧行为（乘 `self.scale`）用 `WE_PARTICLE_EMITTER_SCALE=0` 回退。
     ///
     /// ⚠ 与 `self.scale` 的分工：`self.scale` 继续只给 `set_quad_scale`/`set_trail_scale`
     /// （精灵四边的对象缩放）用 —— 这正是本字段存在的原因（两件事以前共用一份 scale）。
@@ -2813,6 +2867,10 @@ pub struct ParticleSystem {
     spawn_event: Option<EventSnap>,
     /// 事件子层的发射中心覆盖（父粒子位置）。
     spawn_base: Option<[f32; 3]>,
+    /// 事件子层每个父粒子的触发概率（`children[].probability`，缺省 1.0）。
+    event_probability: f32,
+    /// 事件子层相对父粒子位置的固定偏移（`children[].origin`）。
+    event_offset: [f32; 3],
     /// `inheritinitialvaluefromevent` 的 (op, target) 列表。
     inherit_init: Vec<(u8, u8)>,
     /// `inheritvaluefromevent` 算子。
@@ -3487,6 +3545,8 @@ impl ParticleSystem {
             event_seen_first: false,
             spawn_event: None,
             spawn_base: None,
+            event_probability: 1.0,
+            event_offset: [0.0; 3],
             inherit_init,
             inherit_ops,
             layer_samples: Vec::new(),
@@ -3866,6 +3926,33 @@ impl ParticleSystem {
     pub fn set_event_kind(&mut self, kind: EventKind, instances: u32) {
         self.event_kind = Some(kind);
         self.event_instances = instances.max(1);
+    }
+
+    /// 事件子层的附加参数：每父触发概率（0..1）与相对父粒子的固定偏移。
+    pub fn set_event_options(&mut self, probability: f32, offset: [f32; 3]) {
+        self.event_probability = if probability.is_finite() {
+            probability.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.event_offset = offset;
+    }
+
+    /// 事件父粒子是否通过概率门控（按父 id 做确定性哈希 ⇒ 跨帧稳定、可复现）。
+    fn event_parent_allowed(&self, id: u64) -> bool {
+        let p = self.event_probability;
+        if p >= 1.0 {
+            return true;
+        }
+        if p <= 0.0 {
+            return false;
+        }
+        let mut h = id.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        h ^= h >> 31;
+        let u = ((h >> 11) as f64) / ((1u64 << 53) as f64);
+        u < p as f64
     }
 
     /// `layerimage` 发射器：由 lib.rs 解码依赖图片层后喂入的采样点（场景坐标）、
@@ -5608,7 +5695,12 @@ impl ParticleSystem {
         };
         let rate =
             (em.rate * count_r * self.rate_scale() * self.emit_audio.scale(&self.audio)).max(0.0);
-        let snaps = self.event_snaps.clone();
+        let snaps: Vec<EventSnap> = self
+            .event_snaps
+            .iter()
+            .copied()
+            .filter(|s| self.event_parent_allowed(s.id))
+            .collect();
         let prev = self.event_prev.clone();
         let prev_ids: std::collections::HashSet<u64> = prev.iter().map(|s| s.id).collect();
         let cur_ids: std::collections::HashSet<u64> = snaps.iter().map(|s| s.id).collect();
@@ -5670,7 +5762,11 @@ impl ParticleSystem {
             return false;
         }
         self.spawn_event = Some(snap);
-        self.spawn_base = Some(snap.pos);
+        self.spawn_base = Some([
+            snap.pos[0] + self.event_offset[0],
+            snap.pos[1] + self.event_offset[1],
+            snap.pos[2] + self.event_offset[2],
+        ]);
         let mut p = self.spawn(em);
         self.spawn_base = None;
         self.spawn_event = None;
@@ -9622,6 +9718,113 @@ mod tests {
     }
 
     // ── 事件子层 + inherit*fromevent ──
+
+    #[test]
+    fn children_parse_transform_probability_and_lenient_types() {
+        let p: ParticlePreset = serde_json::from_str(
+            r#"{
+            "children": [
+              {"id": 1, "name": "a", "type": "static", "origin": "0 650 0",
+               "angles": "0 0 0.5", "scale": "0.55 0.55 0.55", "probability": 1.0,
+               "maxcount": 10, "flags": 1, "controlpointstartindex": 1},
+              {"id": 2, "name": "b", "type": "eventfollow", "probability": "0.2",
+               "origin": "10 20 30", "scale": 0.5},
+              {"id": 3, "name": "c", "origin": "0 0 0", "scale": "1 1 1"}
+            ],
+            "renderer":[{"name":"sprite"}]
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(p.children.len(), 3);
+        let c0 = &p.children[0];
+        assert_eq!(c0.origin_vec(), [0.0, 650.0, 0.0]);
+        assert_eq!(c0.angles_vec(), [0.0, 0.0, 0.5]);
+        assert_eq!(c0.scale_vec(), [0.55, 0.55, 0.55]);
+        assert_eq!(c0.probability(), 1.0);
+        assert_eq!(c0.maxcount, 10.0);
+        assert_eq!(c0.flags, Some(1.0));
+        assert_eq!(c0.controlpointstartindex, Some(1.0));
+        let c1 = &p.children[1];
+        assert_eq!(c1.origin_vec(), [10.0, 20.0, 30.0]);
+        assert!((c1.probability() - 0.2).abs() < 1e-6);
+        assert_eq!(c1.scale_vec(), [0.5, 0.5, 0.5], "单值 scale 三轴同值");
+        // 缺省/空字段走安全默认，不丢整条子预设
+        let c2 = &p.children[2];
+        assert_eq!(c2.origin_vec(), [0.0; 3]);
+        assert_eq!(c2.angles_vec(), [0.0; 3]);
+        assert_eq!(c2.scale_vec(), [1.0; 3]);
+        assert_eq!(c2.probability(), 1.0);
+        assert!(c2.is_static());
+    }
+
+    #[test]
+    fn event_probability_gates_parents_deterministically() {
+        // probability=0 ⇒ 永不生成；1 ⇒ 全部生成；0.5 ⇒ 约一半且同一父 id 稳定。
+        let mut p0 = ParticleSystem::new(
+            event_child_preset("", "", 0.0, 1.0),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        p0.set_event_kind(EventKind::Spawn, 8);
+        p0.set_event_options(0.0, [0.0; 3]);
+        p0.set_event_parents(&[snap(1, [0.0; 3], [1.0; 3], 1.0)]);
+        p0.update(1.0 / 30.0);
+        assert_eq!(p0.particles.len(), 0, "probability=0 不生成");
+
+        let mut p1 = ParticleSystem::new(
+            event_child_preset("", "", 0.0, 1.0),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        p1.set_event_kind(EventKind::Spawn, 8);
+        p1.set_event_options(1.0, [0.0; 3]);
+        let ids: Vec<EventSnap> = (1..=40)
+            .map(|i| snap(i, [i as f32, 0.0, 0.0], [1.0; 3], 1.0))
+            .collect();
+        p1.set_event_parents(&ids);
+        p1.update(1.0 / 30.0);
+        assert!(p1.particles.len() > 5, "probability=1 多数/全部生成：{}", p1.particles.len());
+
+        let mut p2 = ParticleSystem::new(
+            event_child_preset("", "", 0.0, 1.0),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        p2.preset.maxcount = 100.0;
+        p2.set_event_kind(EventKind::Spawn, 8);
+        p2.set_event_options(0.5, [0.0; 3]);
+        p2.set_event_parents(&ids);
+        p2.update(1.0 / 30.0);
+        let n = p2.particles.len();
+        assert!((10..=30).contains(&n), "probability=0.5 约一半：{n}");
+        // 同 id 第二次不应重复爆发（父 id 已见过）
+        p2.update(1.0 / 30.0);
+        assert_eq!(p2.particles.len(), n);
+    }
+
+    #[test]
+    fn event_child_origin_offsets_the_spawn_position() {
+        let mut ps = ParticleSystem::new(
+            event_child_preset("", "", 0.0, 1.0),
+            [0.0; 3],
+            [1.0, 1.0],
+            &InstanceOverride::default(),
+            1,
+        );
+        ps.set_event_kind(EventKind::Spawn, 8);
+        ps.set_event_options(1.0, [10.0, 20.0, 0.0]);
+        ps.set_event_parents(&[snap(3, [100.0, 50.0, 0.0], [1.0; 3], 1.0)]);
+        ps.update(1.0 / 30.0);
+        assert_eq!(ps.particles.len(), 1);
+        assert!((ps.particles[0].pos[0] - 110.0).abs() < 3.0, "{:?}", ps.particles[0].pos);
+        assert!((ps.particles[0].pos[1] - 70.0).abs() < 3.0, "{:?}", ps.particles[0].pos);
+    }
 
     fn event_child_preset(extra_init: &str, extra_op: &str, rate: f32, instant: f32) -> ParticlePreset {
         serde_json::from_str(&format!(

@@ -30,6 +30,10 @@ const REFRESH_EVERY: Duration = Duration::from_millis(500);
 const SPAWN_RETRY_GAP: Duration = Duration::from_millis(800);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const APPLY_TIMEOUT: Duration = Duration::from_secs(20);
+/// 一路采集 → 多屏广播的节拍（≈30 Hz；分析器每 ~21 ms 出一窗，低于此频率的更新会合并）。
+const AUDIO_BROADCAST_INTERVAL: Duration = Duration::from_millis(33);
+const AUDIO_FEED_TIMEOUT: Duration = Duration::from_millis(100);
+const AUDIO_EXPORT_TIMEOUT: Duration = Duration::from_millis(120);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Assignment {
@@ -426,6 +430,19 @@ impl Worker {
         worker_query(&self.sock, line, timeout)
     }
 
+    /// 只发不等回执（高频频谱广播用）：worker 的应答写回已关闭的连接会被忽略，
+    /// 这样某个 worker 卡一帧也不会拖慢 supervisor 的广播节拍。
+    fn notify(&self, line: &str, timeout: Duration) -> Result<(), String> {
+        let mut stream =
+            UnixStream::connect(&self.sock).map_err(|e| format!("连不上 worker：{e}"))?;
+        let _ = stream.set_write_timeout(Some(timeout));
+        stream
+            .write_all(line.as_bytes())
+            .and_then(|_| stream.write_all(b"\n"))
+            .and_then(|_| stream.flush())
+            .map_err(|e| format!("写 worker 失败：{e}"))
+    }
+
     fn stop(&mut self) {
         let _ = self.query(r#"{"cmd":"quit"}"#, Duration::from_secs(1));
         let started = Instant::now();
@@ -516,6 +533,15 @@ struct Supervisor {
     audio_owner: Option<String>,
     /// 上次下发给每个 worker 的 output_audio 开关，避免重复发送。
     last_audio: HashMap<String, bool>,
+    /// 音频分析跟哪一路 sink（supervisor 统一采集，worker 只同步显示标签）。
+    audio_sink: crate::audio_sinks::SinkSel,
+    audio_sink_note: Option<String>,
+    /// 最近一次控制面 audio 命令原文：新 worker 拉起时重放，保持开关/来源/静态一致。
+    audio_line: Option<String>,
+    /// 上一次广播给 worker 的 spectrum generation（u64::MAX = 下次必须发）。
+    last_audio_gen: u64,
+    /// 上一次检查/广播频谱的时刻（用于 30 Hz 节拍）。
+    last_audio_broadcast: Instant,
 }
 
 /// 主屏切换时需要重建哪些正在运行的 worker。
@@ -602,6 +628,21 @@ impl Supervisor {
             sound_owner: None,
             audio_owner: None,
             last_audio: HashMap::new(),
+            audio_sink: {
+                let dev = std::env::var("WE_AUDIO_DEVICE").unwrap_or_default();
+                let dev = dev.trim().to_string();
+                if dev.is_empty() {
+                    crate::audio_sinks::SinkSel::Default
+                } else {
+                    crate::audio_sinks::SinkSel::Named(
+                        dev.strip_suffix(".monitor").unwrap_or(&dev).to_string(),
+                    )
+                }
+            },
+            audio_sink_note: None,
+            audio_line: None,
+            last_audio_gen: u64::MAX,
+            last_audio_broadcast: Instant::now() - AUDIO_BROADCAST_INTERVAL,
         }
     }
 
@@ -728,7 +769,9 @@ impl Supervisor {
             .arg("--surface-output")
             .arg(name)
             .env("WPHUB_WORKER", "1")
-            .env("WE_OUTPUT_AUDIO", if audio_on { "1" } else { "0" });
+            .env("WE_OUTPUT_AUDIO", if audio_on { "1" } else { "0" })
+            // 频谱统一由 supervisor 采集后广播；worker 不再各自 spawn parec。
+            .env("WE_AUDIO_REMOTE", "1");
         if !is_primary {
             cmd.env("WE_POINTER_GLOBAL", "0");
         }
@@ -817,6 +860,16 @@ impl Supervisor {
                 None => {}
             }
         }
+        // 重放当前音频控制状态（开关/来源/静态频谱/sink 标签）。
+        // worker 是远程广播模式：这里只写它的全局状态，不会起本地采集。
+        if let Some(line) = self.audio_line.clone() {
+            if let Some(w) = self.workers.get(name) {
+                let _ = w.query(&line, STATUS_TIMEOUT);
+            }
+        }
+        // 新 worker 需要立刻拿到当前频谱（即使 generation 没变也要补发一次）。
+        self.last_audio_gen = u64::MAX;
+        self.last_audio_broadcast = Instant::now() - AUDIO_BROADCAST_INTERVAL;
     }
 
     fn tick(&mut self) {
@@ -1062,6 +1115,8 @@ impl Supervisor {
             "\"{}\"",
             serve::jesc(self.audio_owner.as_deref().unwrap_or(""))
         );
+        let audio_json = format!("\"{}\"", serve::jesc(&self.audio_status_string()));
+        let audio_sink_json = format!("\"{}\"", serve::jesc(&self.audio_sink.label()));
         // 顶层字段作主屏/有内容屏的兼容摘要；outputs 报实际屏幕数
         if top.contains("\"screens\":") {
             // 极小占位串已经带 screens，直接替换
@@ -1070,10 +1125,16 @@ impl Supervisor {
                 &[
                     ("sound_owner", sound_owner_json),
                     ("audio_owner", audio_owner_json),
+                    ("audio", audio_json),
+                    ("audio_sink", audio_sink_json),
                 ],
             );
         }
         top = replace_num_field(&top, "outputs", self.workers.len());
+        // 顶层 audio / audio_sink 报**supervisor 这一路集中采集**的真实状态与 sink，
+        // 而不是某个 worker 的远程接收状态。
+        top = replace_string_field(&top, "audio", &self.audio_status_string());
+        top = replace_string_field(&top, "audio_sink", &self.audio_sink.label());
         let span_json = format!(
             "[{}]",
             self.assignments
@@ -1096,6 +1157,183 @@ impl Supervisor {
                 ("audio_owner", audio_owner_json),
             ],
         )
+    }
+
+    /// `status.audio` 的一行：supervisor 集中采集/分析状态 + 当前 sink。
+    fn audio_status_string(&self) -> String {
+        format!(
+            "{} {}",
+            we_scene_render::audio::capture_status(),
+            crate::audio_sinks::status_line(&self.audio_sink, self.audio_sink_note.as_deref())
+        )
+    }
+
+    /// `{"cmd":"audio","sinks":true}`：列出系统可用 sink（由 supervisor 直接枚举）。
+    fn audio_sinks_reply(&self) -> String {
+        match crate::audio_sinks::enumerate() {
+            Ok(list) => {
+                let default = crate::audio_sinks::default_sink().unwrap_or_default();
+                let items: Vec<String> = list
+                    .iter()
+                    .map(|s| {
+                        format!(
+                            "{{\"id\":{},\"name\":\"{}\",\"desc\":\"{}\",\"monitor\":\"{}\",\"default\":{}}}",
+                            s.id,
+                            serve::jesc(&s.name),
+                            serve::jesc(&s.desc),
+                            serve::jesc(&s.monitor),
+                            s.is_default
+                        )
+                    })
+                    .collect();
+                println!(
+                    "[多屏] audio sinks ⇒ {} 个可用（默认 {}；当前跟 {}）",
+                    list.len(),
+                    if default.is_empty() { "(未知)" } else { &default },
+                    self.audio_sink.label()
+                );
+                format!(
+                    "{{\"ok\":true,\"sinks\":[{}],\"default\":\"{}\",\"selected\":\"{}\",\"note\":\"{}\"}}",
+                    items.join(","),
+                    serve::jesc(&default),
+                    serve::jesc(&self.audio_sink.label()),
+                    serve::jesc(self.audio_sink_note.as_deref().unwrap_or(""))
+                )
+            }
+            Err(e) => {
+                println!("[多屏] audio sinks ⇒ 无法枚举：{e}");
+                format!("{{\"ok\":false,\"error\":\"{}\"}}", serve::jesc(&e))
+            }
+        }
+    }
+
+    /// 切换 supervisor 集中采集的输出源；语义与单屏内核一致（写 `WE_AUDIO_DEVICE`，
+    /// 采集正在跑时停掉旧 `parec` 再起新的）。
+    fn switch_audio_sink(&mut self, spec: &str) -> Result<String, String> {
+        let (list, enum_err) = match crate::audio_sinks::enumerate() {
+            Ok(l) => (l, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let sel = crate::audio_sinks::plan_sink(spec, &list, enum_err.as_deref())?;
+        let changed = sel != self.audio_sink;
+        self.audio_sink = sel.clone();
+        self.audio_sink_note = enum_err;
+        std::env::set_var("WE_AUDIO_DEVICE", sel.device_env());
+        let live = we_scene_render::audio::enabled()
+            && !we_scene_render::audio::is_static()
+            && we_scene_render::audio::selected_source() == we_scene_render::audio::Source::Monitor;
+        if changed && live {
+            we_scene_render::audio::stop_capture();
+            std::thread::sleep(Duration::from_millis(400));
+            we_scene_render::audio::start_capture(we_scene_render::audio::Source::Monitor)?;
+            println!(
+                "[多屏] 采集源已切到 {}（{}）",
+                sel.label(),
+                if sel.device_env().is_empty() {
+                    "系统默认".to_string()
+                } else {
+                    sel.device_env()
+                }
+            );
+        }
+        Ok(sel.label())
+    }
+
+    /// 当前是否需要周期性向 worker 广播频谱。
+    fn audio_broadcast_active(&self) -> bool {
+        if self.workers.is_empty()
+            || !we_scene_render::audio::enabled()
+            || we_scene_render::audio::is_static()
+        {
+            return false;
+        }
+        match we_scene_render::audio::selected_source() {
+            we_scene_render::audio::Source::Monitor => true,
+            we_scene_render::audio::Source::Own => {
+                // own 模式：只有音频归属 worker 在本机分析壁纸自己 PCM；
+                // 多屏时由 supervisor 轮询它的 spectrum 再转发给其它屏幕。
+                self.workers.len() > 1
+                    && self
+                        .audio_owner
+                        .as_ref()
+                        .map(|n| self.workers.contains_key(n))
+                        .unwrap_or(false)
+            }
+            we_scene_render::audio::Source::Off => false,
+        }
+    }
+
+    /// 距离下一次频谱广播还要等多久（None = 当前没有在进行中的广播）。
+    fn audio_wake_in(&self) -> Option<Duration> {
+        if !self.audio_broadcast_active() {
+            return None;
+        }
+        Some(AUDIO_BROADCAST_INTERVAL.saturating_sub(self.last_audio_broadcast.elapsed()))
+    }
+
+    /// 一路采集 → 多路广播：monitor 模式读 supervisor 自己的分析结果直接发；
+    /// own 模式向音频归属 worker 要它对本机 PCM 的分析结果再转发。
+    fn audio_broadcast_tick(&mut self) {
+        if !self.audio_broadcast_active() {
+            return;
+        }
+        if self.last_audio_broadcast.elapsed() < AUDIO_BROADCAST_INTERVAL {
+            return;
+        }
+        self.last_audio_broadcast = Instant::now();
+        match we_scene_render::audio::selected_source() {
+            we_scene_render::audio::Source::Monitor => {
+                let s = we_scene_render::audio::spectrum();
+                if s.generation == self.last_audio_gen {
+                    return;
+                }
+                let (left, right) = we_scene_render::audio::channels();
+                let line = audio_feed_line(&s.bands, &left, &right, s.generation);
+                self.last_audio_gen = s.generation;
+                for w in self.workers.values() {
+                    let _ = w.notify(&line, AUDIO_FEED_TIMEOUT);
+                }
+            }
+            we_scene_render::audio::Source::Own => {
+                let Some(owner) = self.audio_owner.clone() else {
+                    return;
+                };
+                if self.workers.len() <= 1 {
+                    return;
+                }
+                let Some(w) = self.workers.get(&owner) else {
+                    return;
+                };
+                let reply = match w.query(r#"{"cmd":"audio_export"}"#, AUDIO_EXPORT_TIMEOUT) {
+                    Ok(r) => r,
+                    Err(_) => return,
+                };
+                if !serve::bool_field(&reply, "ok")
+                    || !serve::bool_field(&reply, "enabled")
+                    || serve::bool_field(&reply, "static")
+                {
+                    return;
+                }
+                let gen = serve::num_field(&reply, "gen").unwrap_or(0);
+                if gen == self.last_audio_gen {
+                    return;
+                }
+                let Some(bands) = serve::parse_bands_raw(&reply, "bands") else {
+                    return;
+                };
+                let left = serve::parse_bands_raw(&reply, "left").unwrap_or(bands);
+                let right = serve::parse_bands_raw(&reply, "right").unwrap_or(bands);
+                let line = audio_feed_line(&bands, &left, &right, gen);
+                self.last_audio_gen = gen;
+                for (name, w) in &self.workers {
+                    if name == &owner {
+                        continue;
+                    }
+                    let _ = w.notify(&line, AUDIO_FEED_TIMEOUT);
+                }
+            }
+            we_scene_render::audio::Source::Off => {}
+        }
     }
 
     fn handle_cmd(&mut self, cmd: Cmd, raw: &str, mut conn: UnixStream) -> bool {
@@ -1266,40 +1504,68 @@ impl Supervisor {
                     None => (r#"{"ok":true}"#.to_string(), false),
                 }
             }
-            Cmd::Audio { sinks: true, .. } => {
-                let target = self
-                    .primary
-                    .clone()
-                    .filter(|n| self.workers.contains_key(n))
-                    .or_else(|| self.connected_names().into_iter().next());
-                match target.and_then(|n| self.workers.get(&n).map(|w| (n, w))) {
-                    Some((_, w)) => match w.query(&raw_line, APPLY_TIMEOUT) {
-                        Ok(r) => (r, false),
-                        Err(e) => (
-                            format!(
-                                "{{\"ok\":false,\"error\":\"{}\"}}",
-                                serve::jesc(&e)
-                            ),
-                            false,
-                        ),
-                    },
-                    None => (
-                        r#"{"ok":false,"error":"没有已连接的屏幕"}"#.to_string(),
-                        false,
-                    ),
-                }
-            }
-            Cmd::Audio { .. } => {
-                let mut first = None;
-                for w in self.workers.values() {
-                    if let Ok(r) = w.query(&raw_line, APPLY_TIMEOUT) {
-                        if first.is_none() {
-                            first = Some(r);
+            Cmd::Audio { sinks: true, .. } => (self.audio_sinks_reply(), false),
+            Cmd::Audio {
+                on,
+                source,
+                bands,
+                sink,
+                sinks: _,
+            } => {
+                // ① sink 切换先由 supervisor 校验并切换**这一路**集中采集；
+                //    校验失败直接拒绝，不下发给 worker、不改状态。
+                if let Some(spec) = sink.as_deref() {
+                    match self.switch_audio_sink(spec) {
+                        Ok(label) => println!("[多屏] audio sink={spec} ⇒ 切到 {label}"),
+                        Err(e) => {
+                            println!("[多屏] audio sink={spec} ⇒ 拒绝：{e}");
+                            let reply = format!(
+                                "{{\"ok\":false,\"error\":\"{}\",\"audio\":\"{}\"}}",
+                                serve::jesc(&e),
+                                serve::jesc(&self.audio_status_string())
+                            );
+                            let _ = writeln!(conn, "{reply}");
+                            let _ = conn.flush();
+                            return false;
                         }
                     }
                 }
-                (first.unwrap_or_else(|| r#"{"ok":true}"#.to_string()), false)
+                // ② 开关 / 来源 / 静态频谱在 supervisor（唯一采集/分析者）上生效。
+                let status =
+                    we_scene_render::audio::set_from_control(on, source.as_deref(), bands);
+                println!(
+                    "[多屏] audio on={:?} source={:?} sink={:?} bands={} ⇒ {}",
+                    on,
+                    source,
+                    sink,
+                    if bands.is_some() { "静态" } else { "不改" },
+                    status
+                );
+                // ③ 把控制状态镜像给所有 worker（远程模式下只改全局状态，不起本地采集）。
+                for (name, w) in &self.workers {
+                    if let Err(e) = w.query(&raw_line, APPLY_TIMEOUT) {
+                        eprintln!("[多屏] {name} audio 同步失败：{e}");
+                    }
+                }
+                self.audio_line = Some(raw_line.clone());
+                // 下一次节拍立刻广播当前频谱（即使 generation 未变，也覆盖模式切换）。
+                self.last_audio_gen = u64::MAX;
+                self.last_audio_broadcast = Instant::now() - AUDIO_BROADCAST_INTERVAL;
+                (
+                    format!(
+                        "{{\"ok\":true,\"audio\":\"{}\",\"enabled\":{},\"static\":{},\"sink\":\"{}\"}}",
+                        serve::jesc(&self.audio_status_string()),
+                        we_scene_render::audio::enabled(),
+                        we_scene_render::audio::is_static(),
+                        serve::jesc(&self.audio_sink.label())
+                    ),
+                    false,
+                )
             }
+            Cmd::AudioFeed { .. } | Cmd::AudioExport => (
+                r#"{"ok":false,"error":"audio_feed/audio_export 是 supervisor 与 worker 之间的内部命令"}"#.to_string(),
+                false,
+            ),
             Cmd::Dump { .. } => {
                 let target = self
                     .primary
@@ -1462,6 +1728,61 @@ impl Supervisor {
     }
 }
 
+/// 组装 supervisor → worker 的频谱广播行。
+fn audio_feed_line(
+    bands: &[f32; 16],
+    left: &[f32; 16],
+    right: &[f32; 16],
+    generation: u64,
+) -> String {
+    format!(
+        "{{\"cmd\":\"audio_feed\",\"gen\":{generation},\"bands\":{},\"left\":{},\"right\":{}}}",
+        serve::f32_array_json(bands),
+        serve::f32_array_json(left),
+        serve::f32_array_json(right)
+    )
+}
+
+/// 替换 JSON 对象里已有的字符串字段（找不到就按注入追加）；值自动做 JSON 转义。
+fn replace_string_field(json: &str, key: &str, value: &str) -> String {
+    let pat = format!("\"{key}\":");
+    if let Some(i) = json.find(&pat) {
+        let start = i + pat.len();
+        let bytes = json.as_bytes();
+        let mut j = start;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if bytes.get(j) == Some(&b'"') {
+            let qstart = j;
+            j += 1;
+            let mut esc = false;
+            while j < bytes.len() {
+                let b = bytes[j];
+                if esc {
+                    esc = false;
+                } else if b == b'\\' {
+                    esc = true;
+                } else if b == b'"' {
+                    let end = j + 1;
+                    let mut out = String::with_capacity(json.len() + value.len() + 2);
+                    out.push_str(&json[..qstart]);
+                    out.push('"');
+                    out.push_str(&serve::jesc(value));
+                    out.push('"');
+                    out.push_str(&json[end..]);
+                    return out;
+                }
+                j += 1;
+            }
+        }
+    }
+    inject_fields(
+        json.to_string(),
+        &[(key, format!("\"{}\"", serve::jesc(value)))],
+    )
+}
+
 fn inject_fields(obj: String, fields: &[(&str, String)]) -> String {
     let trimmed = obj.trim_end();
     let mut s = trimmed
@@ -1507,6 +1828,9 @@ pub fn run(socket_path: &str) -> i32 {
     println!(
         "[控制面] 多屏 supervisor：apply / status / pause / resume / set / set-prop / quit（每块输出一个 worker）"
     );
+    // 频谱只有这一路采集：环境变量显式打开（WE_AUDIO_SPECTRUM=1 / WE_AUDIO_BANDS=…）
+    // 时由 supervisor 起 parec，再广播给所有 worker；worker 以 WE_AUDIO_REMOTE=1 禁止自采。
+    we_scene_render::audio::autostart();
     sup.last_refresh = Instant::now() - REFRESH_EVERY;
     sup.tick();
     loop {
@@ -1516,7 +1840,11 @@ pub fn run(socket_path: &str) -> i32 {
             events: libc::POLLIN,
             revents: 0,
         };
-        let n = unsafe { libc::poll(&mut pfd, 1, 500) };
+        let timeout_ms = sup
+            .audio_wake_in()
+            .map(|d| d.as_millis().clamp(1, 500) as libc::c_int)
+            .unwrap_or(500);
+        let n = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
         if n > 0 && pfd.revents & libc::POLLIN != 0 {
             let cmds = server.drain();
             for (c, raw, conn) in cmds {
@@ -1531,6 +1859,7 @@ pub fn run(socket_path: &str) -> i32 {
             sup.last_refresh = Instant::now();
             sup.tick();
         }
+        sup.audio_broadcast_tick();
     }
 }
 
@@ -1684,6 +2013,48 @@ mod tests {
             Some("HDMI-A-1")
         );
         assert_eq!(resolve_audio_owner("DP-1", None, &[]), None);
+    }
+
+    #[test]
+    fn audio_feed_line_roundtrips_through_worker_protocol() {
+        let mut bands = [0.0f32; 16];
+        let mut left = [0.0f32; 16];
+        let mut right = [0.0f32; 16];
+        for i in 0..16 {
+            bands[i] = (i as f32 + 1.0) / 32.0;
+            left[i] = 0.1 * i as f32;
+            right[i] = 1.5 - 0.05 * i as f32;
+        }
+        let line = audio_feed_line(&bands, &left, &right, 77);
+        match serve::parse(&line) {
+            Cmd::AudioFeed {
+                bands: b,
+                left: l,
+                right: r,
+                generation,
+            } => {
+                assert_eq!(generation, 77);
+                for i in 0..16 {
+                    assert!((b[i] - bands[i]).abs() < 1e-4);
+                    assert!((l[i] - left[i]).abs() < 1e-4);
+                    assert!((r[i] - right[i]).abs() < 1e-4);
+                }
+            }
+            other => panic!("广播行不能被 worker 解析：{other:?} ({line})"),
+        }
+    }
+
+    #[test]
+    fn replace_string_field_handles_existing_escaped_and_missing() {
+        let obj = r#"{"ok":true,"audio":"old \"quoted\"","audio_sink":"default","screens":[]}"#;
+        let s = replace_string_field(obj, "audio", "monitor:x.monitor(live) analyzed=3");
+        assert!(s.contains(r#""audio":"monitor:x.monitor(live) analyzed=3""#));
+        assert!(s.contains(r#""screens":[]"#));
+        assert!(!s.contains("old"));
+        let s = replace_string_field(&s, "audio_sink", "a\"b");
+        assert!(s.contains(r#""audio_sink":"a\"b""#), "{s}");
+        let s = replace_string_field(r#"{"ok":true}"#, "audio", "x");
+        assert!(s.contains(r#""audio":"x""#), "{s}");
     }
 
     #[test]

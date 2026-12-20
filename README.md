@@ -34,7 +34,7 @@
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub 主界面：已安装壁纸、右侧详情与属性面板">
 </p>
 
-**版本：** 1.1.11 ·
+**版本：** 1.1.12 ·
 [官网](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -76,12 +76,12 @@ GNOME 不实现 `wlr-layer-shell`；Ubuntu 26.04 还是 Wayland-only，已经没
 
 | 系统 | 包 | 说明 |
 |---|---|---|
-| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.11_amd64.deb` | apt 系通用包；不依赖系统 ffmpeg/libav |
-| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.11-1.x86_64.rpm` | dnf/zypper 系通用包；同样内置 FFmpeg |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.12_amd64.deb` | apt 系通用包；不依赖系统 ffmpeg/libav |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.12-1.x86_64.rpm` | dnf/zypper 系通用包；同样内置 FFmpeg |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.11_amd64.deb
-# 或者：sudo dnf install ./wallpaper-hub-1.1.11-1.x86_64.rpm
+sudo apt install ./wallpaper-hub_1.1.12_amd64.deb
+# 或者：sudo dnf install ./wallpaper-hub-1.1.12-1.x86_64.rpm
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
@@ -115,9 +115,9 @@ systemctl --user enable --now wallpaper-hub.service
 - **播放控制**：逐壁纸帧率（24–60）、时间倍率（0.25–3.0）、音量/静音；
   换壁纸不黑屏。
 - **视频/图片**：安装包内置私有 FFmpeg（LGPL，不依赖系统 ffmpeg），可选进程内 VAAPI 零拷贝；图片保持宽高比。
-- **视频贴图**：`.tex` 内嵌 MP4 按场景时钟逐帧解码并上传为动态贴图（`WE_VIDEO_TEX=0`
-  可关闭）。
-- **音频响应**：PipeWire/PulseAudio 16 段频谱。
+- **视频贴图**：`.tex` 内嵌 MP4 按场景时钟逐帧解码并上传为动态贴图，优先 VAAPI 硬解、
+  不可用时软件回退（`WE_VIDEO_TEX=0` 可关闭，`WE_VTEX_HW=0` 强制软件）。
+- **音频响应**：PipeWire/PulseAudio 16 段频谱；多屏时 supervisor 单路采集后广播给所有屏幕。
 - **省电策略**：设置页「省电」子页可为「部分遮挡 / 最大化 / 全屏 / 锁屏」分别选择
   正常 / 低速 / 暂停 / 终止，并调整低速帧率与部分遮挡阈值；支持 COSMIC、wlroots
   （sway / Hyprland / Wayfire 等）与 KDE Plasma（KWin），多屏逐屏独立判断。
@@ -142,8 +142,8 @@ systemctl --user enable --now wallpaper-hub.service
 - 多显示器：支持「复制到所有屏幕」默认行为、逐屏独立壁纸（`status.screens` /
   控制面 `outputs` 目标）与跨屏拼接（设置页「显示器」→ 跨屏拼接，或
   `we-ctl span --outputs A,B`），每块输出独立渲染、独立配速和遮挡休眠；
-  逐屏独立属性覆盖尚未实现；场景配乐默认由主屏单路播放，可在「设置 → 音频」指定另一块屏幕负责出声
-  （仍保持单路，指定屏断开时回退主屏）；视频壁纸目前不播放音轨。
+  逐屏独立属性覆盖尚未实现；场景配乐与视频壁纸音轨默认由主屏单路播放，可在「设置 → 音频」
+  指定另一块屏幕负责出声（仍保持单路，指定屏断开时回退主屏）。
 - 部分场景会引用引擎内置 shader / model：官方内置资产**不随本项目或安装包分发**。
   需要本机已通过 Steam 安装 Wallpaper Engine（app 431960）；渲染器会自动扫描原生
   Steam、Flatpak Steam、Snap Steam 以及 `libraryfolders.vdf` 中的额外库，查找
@@ -153,7 +153,7 @@ systemctl --user enable --now wallpaper-hub.service
 - 工坊场景通常已把引用到的其它作品素材打包在 `scene.pkg` 内；如果确实缺少，
   下载页和属性页会给出被引用作品的下载入口，由你决定是否下载；不会自动下载，
   也不会订阅这些作品。
-- `.tex` 内嵌 MP4 的视频贴图使用软件逐帧解码，会额外占用一个后台解码线程和少量显存。
+- `.tex` 内嵌 MP4 的视频贴图优先使用 VAAPI 硬解，设备不可用或个别码流失败时回退软件逐帧解码；会额外占用一个后台解码线程和少量显存。
 - 下载只做结构校验，不含杀毒引擎；详细威胁模型见 [安全](docs/SECURITY.md)。
 
 ## 法律

@@ -1229,7 +1229,7 @@ impl Gl {
     /// 整条场景贴图上下颠倒（实测："Gaze" 的天空跑到屏幕下方、人物倒立）。
     /// 只影响**上传的**贴图（材质/掩膜/粒子）；渲染目标 RT 是屏幕取向的，不需要翻。
     pub fn make_texture(&self, rgba: &[u8], w: u32, h: u32) -> Result<(glow::Texture, u32, u32), String> {
-        self.make_texture_ex(rgba, w, h, true, false)
+        self.make_texture_ex(rgba, w, h, true, false, false)
     }
 
     /// 同 `make_texture`，但**按 `.tex` 头部声明**决定采样状态：
@@ -1242,7 +1242,20 @@ impl Gl {
         h: u32,
         repeat: bool,
     ) -> Result<(glow::Texture, u32, u32), String> {
-        self.make_texture_ex(rgba, w, h, true, repeat)
+        self.make_texture_ex(rgba, w, h, true, repeat, false)
+    }
+
+    /// 按 `.tex` 声明的完整采样状态上传：`repeat` (`clampUVs` 取反) + `nearest`
+    /// (`noInterpolation`)。两者都来自数据，不给就保持旧行为（CLAMP + LINEAR）。
+    pub fn make_texture_sampled(
+        &self,
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+        repeat: bool,
+        nearest: bool,
+    ) -> Result<(glow::Texture, u32, u32), String> {
+        self.make_texture_ex(rgba, w, h, true, repeat, nearest)
     }
 
     /// 同 `make_texture`，但**不翻行**（贴图按"第 0 行 = v=0"原样上传）。
@@ -1255,7 +1268,7 @@ impl Gl {
         w: u32,
         h: u32,
     ) -> Result<(glow::Texture, u32, u32), String> {
-        self.make_texture_ex(rgba, w, h, false, false)
+        self.make_texture_ex(rgba, w, h, false, false, false)
     }
 
     fn make_texture_ex(
@@ -1265,6 +1278,7 @@ impl Gl {
         h: u32,
         flip: bool,
         repeat: bool,
+        nearest: bool,
     ) -> Result<(glow::Texture, u32, u32), String> {
         // 先检查尺寸/预算，再翻行复制（否则一张超限大图会先复制一份才失败）。
         self.precheck_texture(w, h, false)?;
@@ -1304,16 +1318,17 @@ impl Gl {
             // WE 的层贴图带 mip 链；我们只解 mip0 时，细碎白点（SteamLogo 的“灰尘”）
             // 在 0.67× 缩放下会走样/过亮，看起来像白色火苗；开 mipmap 后按屏幕尺度平均。
             let mipmap = std::env::var("WE_TEX_MIPMAP").ok().as_deref() == Some("1");
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MIN_FILTER,
-                if mipmap {
-                    glow::LINEAR_MIPMAP_LINEAR as i32
-                } else {
-                    glow::LINEAR as i32
-                },
-            );
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            // `.tex` 的 `noInterpolation`（flags bit0）在 WE 里就是 NEAREST（min+mag）。
+            // 像素风/色键遮罩贴图用 LINEAR 会把边缘糊掉甚至变了采样值；数据声明优先。
+            let (min_filter, mag_filter) = if nearest {
+                (glow::NEAREST as i32, glow::NEAREST as i32)
+            } else if mipmap {
+                (glow::LINEAR_MIPMAP_LINEAR as i32, glow::LINEAR as i32)
+            } else {
+                (glow::LINEAR as i32, glow::LINEAR as i32)
+            };
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, min_filter);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, mag_filter);
             if mipmap {
                 gl.generate_mipmap(glow::TEXTURE_2D);
             }

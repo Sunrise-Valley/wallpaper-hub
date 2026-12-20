@@ -19,6 +19,14 @@ extern "C" {
         err: *mut c_char,
         errlen: i32,
     ) -> *mut c_void;
+    fn wv_vtex_open_mode(
+        data: *const u8,
+        len: i32,
+        allow_hw: i32,
+        err: *mut c_char,
+        errlen: i32,
+    ) -> *mut c_void;
+    fn wv_vtex_hw(v: *mut c_void) -> i32;
     fn wv_vtex_close(v: *mut c_void);
     fn wv_vtex_info(
         v: *mut c_void,
@@ -48,6 +56,13 @@ fn cstr(buf: &[c_char]) -> String {
     if s.is_empty() { "未知错误".into() } else { s }
 }
 
+/// 视频贴图是否允许优先走 VAAPI 硬解（默认允许；`WE_VTEX_HW=0` 强制软件，A/B/排障用）。
+fn hw_allowed() -> bool {
+    std::env::var("WE_VTEX_HW")
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
+        .unwrap_or(true)
+}
+
 /// C 解码器所有权 + 它读取的内存 MP4 载荷（保持载荷存活到 C 关闭之后）。
 struct RawDecoder {
     _raw: Box<[u8]>,
@@ -59,22 +74,63 @@ unsafe impl Send for RawDecoder {}
 
 impl RawDecoder {
     fn open(raw: Box<[u8]>) -> Result<RawDecoder, String> {
+        Self::open_mode(raw, hw_allowed())
+    }
+
+    fn open_mode(raw: Box<[u8]>, allow_hw: bool) -> Result<RawDecoder, String> {
         if raw.is_empty() || raw.len() > i32::MAX as usize {
             return Err("MP4 载荷大小异常".into());
         }
         let mut err = [0i8; 256];
         let c = unsafe {
-            wv_vtex_open(
-                raw.as_ptr(),
-                raw.len() as i32,
-                err.as_mut_ptr(),
-                err.len() as i32,
-            )
+            if allow_hw {
+                wv_vtex_open(
+                    raw.as_ptr(),
+                    raw.len() as i32,
+                    err.as_mut_ptr(),
+                    err.len() as i32,
+                )
+            } else {
+                wv_vtex_open_mode(
+                    raw.as_ptr(),
+                    raw.len() as i32,
+                    0,
+                    err.as_mut_ptr(),
+                    err.len() as i32,
+                )
+            }
         };
         if c.is_null() {
             return Err(format!("打开 MP4 失败：{}", cstr(&err)));
         }
         Ok(RawDecoder { _raw: raw, c })
+    }
+
+    fn used_hw(&self) -> bool {
+        !self.c.is_null() && unsafe { wv_vtex_hw(self.c) } != 0
+    }
+
+    /// 硬解在运行中失败（少见：个别码流/驱动）⇒ 关掉当前解码器，用同一份内存载荷
+    /// 软件解码重开。不丢数据；由调用方负责把播放位置推进到目标帧。
+    fn reopen_software(&mut self) -> Result<(), String> {
+        let raw = self._raw.to_vec().into_boxed_slice();
+        let mut err = [0i8; 256];
+        let c = unsafe {
+            wv_vtex_open_mode(
+                raw.as_ptr(),
+                raw.len() as i32,
+                0,
+                err.as_mut_ptr(),
+                err.len() as i32,
+            )
+        };
+        if c.is_null() {
+            return Err(format!("软件解码重开失败：{}", cstr(&err)));
+        }
+        let old = std::mem::replace(&mut self.c, c);
+        self._raw = raw;
+        unsafe { wv_vtex_close(old) };
+        Ok(())
     }
 
     fn info(&self) -> (u32, u32, f64, u32, f32) {
@@ -158,6 +214,8 @@ pub struct VideoTexture {
     pub fps: f64,
     pub frames: u32,
     pub duration: f32,
+    /// 首帧解码实际走的是否 VAAPI 硬解（日志/诊断用）
+    pub decode_hw: bool,
     /// 上传时是否翻行（与静态贴图路径的 `make_texture*` 朝向约定一致）
     flip: bool,
     shared: Arc<Shared>,
@@ -197,6 +255,7 @@ fn worker_loop(
     let mut cur_idx = first_idx;
     let frames_i = frames.max(1) as i64;
     let fps_safe = if fps > 0.0 { fps } else { 30.0 };
+    let mut hw_fallback_tried = false;
     loop {
         {
             let mut st = shared.state.lock().unwrap();
@@ -246,6 +305,21 @@ fn worker_loop(
                     }
                 }
                 Err(e) => {
+                    // 硬解失败且还没回退过 ⇒ 换成软件解码从当前位置继续（不让一个驱动
+                    // 不支持的码流把整张视频贴图停掉）。
+                    if !hw_fallback_tried && dec.used_hw() {
+                        hw_fallback_tried = true;
+                        let (width2, height2, fps2, frames2, _) = dec.info();
+                        if width2 == width
+                            && height2 == height
+                            && frames2 == frames
+                            && dec.reopen_software().is_ok()
+                        {
+                            cur_idx = 0;
+                            let _ = fps2;
+                            continue;
+                        }
+                    }
                     let mut st = shared.state.lock().unwrap();
                     st.error = Some(e);
                     shared.cv.notify_all();
@@ -274,6 +348,7 @@ impl VideoTexture {
         }
         let mut first = vec![0u8; size];
         let pts = dec.next(&mut first)?;
+        let decode_hw = dec.used_hw();
         let first_idx = idx_from_pts(pts, fps, frames);
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -298,6 +373,7 @@ impl VideoTexture {
                 fps,
                 frames,
                 duration,
+                decode_hw,
                 flip,
                 shared,
                 worker: Some(worker),

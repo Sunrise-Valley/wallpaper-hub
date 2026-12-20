@@ -39,13 +39,16 @@
 //!
 //! * `WE_AUDIO_DEVICE=<pulse source>` — 覆盖采集设备（默认 `pactl` 查默认 sink 的 `.monitor`）
 //!
+//! * `WE_AUDIO_REMOTE=1` — **远程广播模式**（多屏 worker 专用）：本进程不 spawn `parec`，
+//!   频谱由 supervisor 单路采集后经内部 `audio_feed` 命令下发（`feed_remote`）。
+//!
 //! * `WE_AUDIO_BANDS="b0 .. b15"`（1 个值 ⇒ 16 段全等）— **静态频谱**，离线复现用；设置即开
 //!
 //! * `WE_PARTICLE_AUDIO=<0..1>` — 上次的标量探针（等价于静态频谱全 16 段同值）
 //! 开关关着 ⇒ `Spectrum::any` 全 0 ⇒ `AudioCfg::scale` 恒 1.0、`vortex` 音频算子照旧跳过
 //! ⇒ 场景逐字节不变（离线默认就是这一档）。
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// Number of bands (length of the scene audio array)
@@ -144,6 +147,13 @@ static CAPTURE_STOP: AtomicBool = AtomicBool::new(false);
 /// 当前 `parec` 的 pid（0 = 没有）——用来在关开关时**立刻**杀掉它，
 /// 否则空闲的 monitor 源是 SUSPENDED、`read` 会一直阻塞，线程根本看不到退出标志。
 static CAPTURE_PID: AtomicU32 = AtomicU32::new(0);
+/// 采集线程代次：每次 start/stop 递增；旧线程看到自己的代次过期就退出，
+/// 不会因为立刻重启（或切到 own）而"复活"成第二路 parec。
+static CAPTURE_GEN: AtomicU64 = AtomicU64::new(0);
+/// 远程广播模式（`WE_AUDIO_REMOTE=1`）：0=未探测 1=否 2=是
+static REMOTE_MODE: AtomicU8 = AtomicU8::new(0);
+/// 控制面是否已经显式下发过音频状态（远程模式下渲染器重建时避免用环境变量覆盖）
+static CONTROL_SEEN: AtomicBool = AtomicBool::new(false);
 static CAPTURE_INFO: OnceLock<Mutex<String>> = OnceLock::new();
 
 fn info_cell() -> &'static Mutex<String> {
@@ -249,6 +259,36 @@ pub fn feed(spectrum: Spectrum) {
     publish(spectrum);
 }
 
+/// supervisor 远程广播：把一路采集/分析的 16 段平均谱与左右声道声道谱写进本进程。
+/// 与 `feed_pcm`/`feed` 不同：这里**不分析 PCM**，只接收已经算好的结果（`generation`
+/// 保持 supervisor 侧的单调序号，方便脚本/调试看出更新）。总开关仍由 `on` 控制。
+pub fn feed_remote(
+    bands: [f32; BANDS],
+    left: [f32; BANDS],
+    right: [f32; BANDS],
+    generation: u64,
+) {
+    STATIC.store(false, Ordering::Relaxed);
+    let mut clean = [0.0f32; BANDS];
+    for i in 0..BANDS {
+        clean[i] = if bands[i].is_finite() { bands[i] } else { 0.0 };
+    }
+    let mut level = 0.0f32;
+    for i in 0..BANDS {
+        BAND_BITS[i].store(clean[i].to_bits(), Ordering::Relaxed);
+        level += clean[i];
+    }
+    LEVEL_BITS.store((level / BANDS as f32).to_bits(), Ordering::Relaxed);
+    let (mut cl, mut cr) = ([0.0f32; BANDS], [0.0f32; BANDS]);
+    for i in 0..BANDS {
+        cl[i] = if left[i].is_finite() { left[i] } else { 0.0 };
+        cr[i] = if right[i].is_finite() { right[i] } else { 0.0 };
+    }
+    publish_channels(cl, cr);
+    GENERATION.store(generation, Ordering::Relaxed);
+    ANALYZED.fetch_add(1, Ordering::Relaxed);
+}
+
 /// 静态频谱一次写 16 段（离线复现；设置即开）
 pub fn set_static_bands(bands: [f32; BANDS]) {
     GATE.store(true, Ordering::Relaxed);
@@ -263,6 +303,22 @@ pub fn set_static_bands(bands: [f32; BANDS]) {
 /// 环境变量解析：总开关 / 静态频谱。
 fn env_nonempty(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.trim().is_empty())
+}
+
+/// 是否是多屏 worker 的远程广播模式（只读一次环境变量）。
+/// 远程模式下本进程不直接采集系统音频；频谱由 supervisor 一路采集后下发。
+pub fn remote_mode() -> bool {
+    match REMOTE_MODE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let on = std::env::var("WE_AUDIO_REMOTE")
+                .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+                .unwrap_or(false);
+            REMOTE_MODE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+    }
 }
 
 /// 采集源
@@ -372,6 +428,7 @@ pub fn set_from_control(
     bands: Option<[f32; BANDS]>,
 ) -> String {
     init_once();
+    CONTROL_SEEN.store(true, Ordering::Relaxed);
     if let Some(b) = bands {
         set_static_bands(b);
     }
@@ -728,15 +785,40 @@ pub fn default_monitor_device() -> String {
 }
 
 /// 起采集线程（幂等）。`Source::Own` = 不起线程（等 `feed_pcm`）。
+/// 远程广播模式下（`WE_AUDIO_REMOTE=1`）本进程永远不 spawn `parec`，只记录状态。
 pub fn start_capture(source: Source) -> Result<(), String> {
+    if remote_mode() {
+        match source {
+            Source::Off => {
+                stop_capture();
+            }
+            Source::Monitor => {
+                CAPTURE_STOP.store(true, Ordering::Relaxed);
+                CAPTURE_ON.store(false, Ordering::Relaxed);
+                set_info("remote:monitor");
+            }
+            Source::Own => {
+                CAPTURE_STOP.store(true, Ordering::Relaxed);
+                CAPTURE_ON.store(false, Ordering::Relaxed);
+                set_info("remote:own(pcm)");
+            }
+        }
+        return Ok(());
+    }
     if source == Source::Off {
         stop_capture();
         return Ok(());
     }
     if source == Source::Own {
-        // 只吃内核喂进来的 PCM：不起外部进程，也**不**自动开总开关
-        CAPTURE_STOP.store(false, Ordering::Relaxed);
-        CAPTURE_ON.store(true, Ordering::Relaxed);
+        // 只吃内核喂进来的 PCM：不起外部进程，也**不**自动开总开关。
+        // 若 monitor 采集还在跑，先停掉：否则 own 模式仍会被系统输出污染（并多一路 parec）。
+        if CAPTURE_ON.load(Ordering::Relaxed) || CAPTURE_PID.load(Ordering::Relaxed) != 0 {
+            stop_capture();
+        } else {
+            CAPTURE_STOP.store(true, Ordering::Relaxed);
+            CAPTURE_ON.store(false, Ordering::Relaxed);
+            CAPTURE_GEN.fetch_add(1, Ordering::AcqRel);
+        }
         set_info("own(pcm)");
         return Ok(());
     }
@@ -745,15 +827,21 @@ pub fn start_capture(source: Source) -> Result<(), String> {
     }
     CAPTURE_STOP.store(false, Ordering::Relaxed);
     CAPTURE_ON.store(true, Ordering::Relaxed);
+    let generation = CAPTURE_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     let dev = std::env::var("WE_AUDIO_DEVICE")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(default_monitor_device);
     let dev2 = dev.clone();
-    std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("we-audio-capture".into())
-        .spawn(move || capture_loop(&dev2))
-        .map_err(|e| format!("起不了采集线程：{e}"))?;
+        .spawn(move || capture_loop(&dev2, generation))
+    {
+        CAPTURE_ON.store(false, Ordering::Relaxed);
+        CAPTURE_STOP.store(true, Ordering::Relaxed);
+        set_info("off");
+        return Err(format!("起不了采集线程：{e}"));
+    }
     set_info(&format!("monitor:{dev}"));
     Ok(())
 }
@@ -764,6 +852,7 @@ pub fn start_capture(source: Source) -> Result<(), String> {
 pub fn stop_capture() {
     CAPTURE_ON.store(false, Ordering::Relaxed);
     CAPTURE_STOP.store(true, Ordering::Relaxed);
+    CAPTURE_GEN.fetch_add(1, Ordering::AcqRel);
     let pid = CAPTURE_PID.swap(0, Ordering::Relaxed);
     if pid != 0 {
         #[cfg(target_os = "linux")]
@@ -775,9 +864,12 @@ pub fn stop_capture() {
 }
 
 /// 采集线程主体：拉 `parec` 的 stdout → 分析 → publish。进程挂了自动重连（退避）。
-fn capture_loop(device: &str) {
+/// `generation` 是本线程的代次；每次 start/stop 都会让旧代次失效，旧线程不会重连。
+fn capture_loop(device: &str, generation: u64) {
+    let current = || CAPTURE_GEN.load(Ordering::Acquire) == generation;
+    let active = || current() && !CAPTURE_STOP.load(Ordering::Relaxed);
     let mut backoff_ms = 200u64;
-    while !CAPTURE_STOP.load(Ordering::Relaxed) {
+    while active() {
         let mut cmd = std::process::Command::new("parec");
         cmd.arg("--device")
             .arg(device)
@@ -800,45 +892,66 @@ fn capture_loop(device: &str) {
         }
         match cmd.spawn() {
             Ok(mut child) => {
+                let pid = child.id();
+                if !active() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
                 backoff_ms = 200;
-                CAPTURE_PID.store(child.id(), Ordering::Relaxed);
+                CAPTURE_PID.store(pid, Ordering::Relaxed);
                 set_info(&format!("monitor:{device}:running"));
                 let mut buf = vec![0u8; HOP * CHANNELS * 4 * 8];
                 if let Some(mut out) = child.stdout.take() {
                     use std::io::Read;
                     loop {
+                        if !active() {
+                            break;
+                        }
                         match out.read(&mut buf) {
                             Ok(0) => break,
                             Ok(n) => {
+                                if !active() {
+                                    break;
+                                }
                                 let mut pcm = Vec::with_capacity(n / 4);
                                 for c in buf[..n - (n % 4)].chunks_exact(4) {
                                     pcm.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
                                 }
                                 feed_pcm(&pcm, None);
-                                if CAPTURE_STOP.load(Ordering::Relaxed) {
+                                if !active() {
                                     break;
                                 }
                             }
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                             Err(_) => break,
                         }
                     }
                 }
                 let _ = child.kill();
                 let _ = child.wait();
-                CAPTURE_PID.store(0, Ordering::Relaxed);
-                if CAPTURE_STOP.load(Ordering::Relaxed) {
+                let _ = CAPTURE_PID.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Relaxed);
+                if !active() {
                     break;
                 }
                 set_info(&format!("monitor:{device}:reconnecting"));
             }
             Err(e) => {
+                if !active() {
+                    break;
+                }
                 set_info(&format!("monitor:{device}:spawn-err({e})"));
             }
+        }
+        if !active() {
+            break;
         }
         std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
         backoff_ms = (backoff_ms * 2).min(5000);
     }
-    set_info("off");
+    if current() && CAPTURE_STOP.load(Ordering::Relaxed) {
+        set_info("off");
+    }
 }
 
 /// 单元测试用：序列化"动全局频谱"的测试（`cargo test` 是多线程跑同一个进程，
@@ -882,6 +995,28 @@ pub(crate) fn spectrum_guard() -> SpectrumGuard {
 
 /// 渲染器构造时调一次：读环境、必要时起采集。
 pub fn autostart() {
+    if remote_mode() {
+        // 多屏 worker：频谱由 supervisor 单路采集后广播下来；本进程不 spawn parec。
+        // 只在进程首次进入时读环境变量（`init_once`），后续渲染器重建/换壁纸不得
+        // 用环境变量覆盖 supervisor 已经下发的开关/来源/静态频谱。
+        init_once();
+        static REMOTE_ENV_APPLIED: AtomicBool = AtomicBool::new(false);
+        if !CONTROL_SEEN.load(Ordering::Relaxed)
+            && !REMOTE_ENV_APPLIED.swap(true, Ordering::Relaxed)
+        {
+            let src = source_from_env();
+            store_source(src);
+            if enabled() {
+                if is_static() {
+                    println!("[音频谱] 远程广播模式 · 静态频谱（离线复现）：{}", capture_status());
+                } else {
+                    let _ = start_capture(src);
+                    println!("[音频谱] 远程广播模式（由 supervisor 统一采集下发）源={}", src.name());
+                }
+            }
+        }
+        return;
+    }
     init_from_env();
     if !enabled() {
         return;
@@ -1013,6 +1148,33 @@ mod tests {
             }
             assert!(!z.any(), "第 {n} 窗静音必须回到 0（音频响应随之恒等）：{:?}", z.bands);
         }
+    }
+
+    #[test]
+    fn remote_feed_publishes_bands_channels_and_generation() {
+        let _g = spectrum_guard();
+        set_enabled(true);
+        let mut bands = [0.0f32; BANDS];
+        let mut left = [0.0f32; BANDS];
+        let mut right = [0.0f32; BANDS];
+        for i in 0..BANDS {
+            bands[i] = (i as f32 + 1.0) / 32.0;
+            left[i] = i as f32 * 0.01;
+            right[i] = 1.0 - i as f32 * 0.01;
+        }
+        feed_remote(bands, left, right, 4242);
+        let spec = spectrum();
+        assert_eq!(spec.bands, bands, "平均 16 段必须原样写入");
+        assert!((spec.level - bands.iter().sum::<f32>() / BANDS as f32).abs() < 1e-6);
+        assert_eq!(spec.generation, 4242, "generation 来自 supervisor 的单调序号");
+        let (l, r) = channels();
+        assert_eq!(l, left, "左声道 16 段");
+        assert_eq!(r, right, "右声道 16 段");
+        assert!(!is_static(), "远程广播是实时谱，不是静态频谱");
+        // 开关关掉后即使原子里有值也一律读作 0
+        set_enabled(false);
+        assert!(!spectrum().any());
+        assert_eq!(channels(), ([0.0; BANDS], [0.0; BANDS]));
     }
 
     #[test]
