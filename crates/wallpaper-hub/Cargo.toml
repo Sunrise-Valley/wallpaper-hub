@@ -37,6 +37,8 @@ rust-embed = "8.8.0"
 serde = "1.0.229"
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
 tokio = { version = "1.48.0", features = ["full"] }
+# Smart Scenes 读取系统深浅色（XDG Desktop Portal org.freedesktop.appearance color-scheme）。
+zbus = "5"
 ureq = "3.4.2"
 # 下载后检查 scene.pkg 里是否真的缺少跨工坊依赖（只读 PKGV 容器，不渲染）。
 we-scene = { path = "../we-scene" }

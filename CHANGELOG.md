@@ -4,6 +4,16 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added — Smart Scenes 日出日落与深浅色条件
+
+* 自动化页「情景模式」新增「日出日落位置」卡片：填写纬度/经度（-90..90、-180..180，北纬/东经为正），离线用 NOAA 简化公式按当前本地日期计算并显示今日日出/日落时间（极昼/极夜单独处理）。
+* 每条情景规则新增两个环境条件：
+  * **日出日落**：任意 / 白天（日出到日落）/ 夜晚（日落到次日日出）；未设置有效经纬度时该条件不会命中。
+  * **深浅色**：任意 / 浅色 / 深色；通过 XDG Desktop Portal `org.freedesktop.appearance color-scheme` 读取（每 5 秒刷新一次缓存），没有 Portal 的环境下不命中。
+* 旧版 `automation.json` 自动兼容（新增字段有默认值，不丢失原规则）；新增太阳时间（赤道/北京/极昼极夜）、昼夜/深浅色匹配、旧配置兼容测试；新增忽略的真实 Portal 读取测试 `manual_portal_theme_e2e`。
+
 ## [1.1.10] - 2026-12-20
 
 维护版本：修复多屏 wlroots 遮挡误休眠与下载重试后「最近任务」残留旧记录，并补充容器化验收记录。

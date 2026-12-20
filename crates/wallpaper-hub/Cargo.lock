@@ -6705,6 +6705,7 @@ dependencies = [
  "ureq",
  "wayland-client",
  "we-scene",
+ "zbus",
  "zip",
 ]
 

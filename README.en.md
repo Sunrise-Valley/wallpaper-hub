@@ -20,7 +20,8 @@ WebView.**
 
 - Own Rust parser + GL/EGL renderer for scene, video and image wallpapers.
 - libcosmic front-end: library browsing, workshop search/filters, property editing,
-  playlists, profiles and condition-based Smart Scenes,
+  playlists, profiles and condition-based Smart Scenes (time, weekday, power, displays,
+  sunrise/sunset from local coordinates, and system light/dark appearance),
   per-wallpaper fps and volume.
 - Downloads page: four concurrent jobs, per-job cancel, completed/failed/cancelled
   history.

@@ -2,6 +2,11 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
+## 进行中 / 待发布
+
+- **Smart Scenes 日出日落与深浅色条件**：已实现并经单测（太阳时间计算、昼夜/浅色深色匹配、旧 automation.json 兼容）；自动化页新增经纬度设置与今日日出/日落显示，环境条件按钮循环选择。系统深浅色经 XDG Portal 读取（宿主验证 Some(Dark)）。待随下一版本打包发布。
+- **兼容性文档与 Ubuntu 26.04 验证**：已更新 `docs/COMPATIBILITY.md` 中 26.04 仍需单独打包的过期说明；2026-12-20 用清华镜像的 Ubuntu 26.04 rootfs（bwrap）安装 1.1.10 通用包验证通过：`wallpaper-hub 1.1.10`、`we-native --version`、`wallpaper-hub --version`、`PATH=/nonexistent /usr/lib/wallpaper-hub/ffmpeg -version`、desktop/metainfo 文件均正常。未在真实 Kubuntu 26.04 Plasma 会话测试。
+
 ## 已完成（包含在 v1.1.10）
 
 - 修复 wlroots/sway 1.10 全屏窗口输出归属：全屏时只发 `output_leave` 导致所有屏幕一起休眠；全屏/最大化且输出集合为空时回退到最近已知输出，新增单测，实际在 sway 1.10.1 双虚拟输出验证。

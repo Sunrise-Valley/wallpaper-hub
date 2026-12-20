@@ -320,6 +320,11 @@ pub struct AppModel {
     automation_tab: usize,
     playlist_sel: Option<String>,
     profile_sel: Option<String>,
+    /// 日出日落位置的输入框文本（与 automation.latitude/longitude 同步）
+    location_lat_text: String,
+    location_lon_text: String,
+    /// Smart Scenes 系统深浅色缓存：(查询时刻, 结果)，避免每秒开 D-Bus 连接
+    smart_theme_cache: Option<(std::time::Instant, Option<automation::ThemeState>)>,
 }
 
 /// 一张已经能上屏的宣传图：句柄 + 原始像素尺寸。
@@ -640,6 +645,10 @@ pub enum Message {
     SceneDayToggle(String, u8),
     ScenePowerCycle(String),
     SceneOutputsCycle(String),
+    SceneDaylightCycle(String),
+    SceneThemeCycle(String),
+    LocationLatChanged(String),
+    LocationLonChanged(String),
     SceneMove(String, i32),
     SmartEnabledToggle(bool),
 
@@ -1093,6 +1102,8 @@ impl cosmic::Application for AppModel {
         let automation = automation::AutomationState::load(&automation_path);
         let playlist_sel = automation.playlists.first().map(|p| p.id.clone());
         let profile_sel = automation.profiles.first().map(|p| p.id.clone());
+        let location_lat_text = automation.latitude.map(fmt_coord).unwrap_or_default();
+        let location_lon_text = automation.longitude.map(fmt_coord).unwrap_or_default();
         let auto_apply_enabled = config.auto_apply_last && !no_auto_apply;
         eprintln!(
             "[auto-apply] 连上内核时自动推进「上次应用」= {}（配置={} · 本次会话{}）\
@@ -1254,6 +1265,9 @@ impl cosmic::Application for AppModel {
                 .min(2),
             playlist_sel,
             profile_sel,
+            location_lat_text,
+            location_lon_text,
+            smart_theme_cache: None,
         };
 
         // 截图/验收用：`--demo-downloads` 注入几条假的下载状态，检查「下载」页排版。
@@ -3720,6 +3734,38 @@ impl cosmic::Application for AppModel {
                     self.persist_automation();
                 }
             }
+            Message::SceneDaylightCycle(id) => {
+                if let Some(sc) = self.automation.scenes.iter_mut().find(|s| s.id == id) {
+                    sc.conditions.daylight = sc.conditions.daylight.next();
+                    self.persist_automation();
+                }
+            }
+            Message::SceneThemeCycle(id) => {
+                if let Some(sc) = self.automation.scenes.iter_mut().find(|s| s.id == id) {
+                    sc.conditions.theme = sc.conditions.theme.next();
+                    self.persist_automation();
+                }
+            }
+            Message::LocationLatChanged(text) => {
+                self.location_lat_text = text.clone();
+                if text.trim().is_empty() {
+                    self.automation.latitude = None;
+                    self.persist_automation();
+                } else if let Some(v) = parse_coord(&text, 90.0) {
+                    self.automation.latitude = Some(v);
+                    self.persist_automation();
+                }
+            }
+            Message::LocationLonChanged(text) => {
+                self.location_lon_text = text.clone();
+                if text.trim().is_empty() {
+                    self.automation.longitude = None;
+                    self.persist_automation();
+                } else if let Some(v) = parse_coord(&text, 180.0) {
+                    self.automation.longitude = Some(v);
+                    self.persist_automation();
+                }
+            }
             Message::SceneMove(id, delta) => {
                 if let Some(i) = self.automation.scenes.iter().position(|s| s.id == id) {
                     let j = i as i64 + delta as i64;
@@ -5041,11 +5087,37 @@ impl AppModel {
         // 1) 情景模式：只在命中的规则发生变化时应用一次，避免每次 tick 覆盖手动修改。
         if self.automation.smart_enabled && !self.automation.scenes.is_empty() {
             let (minute, weekday) = automation::local_now();
+            let needs_sun = self.automation.scenes.iter().any(|s| {
+                s.enabled && s.conditions.daylight != automation::DaylightCond::Any
+            });
+            let sun_times = if needs_sun {
+                automation::sun_times_today(self.automation.latitude, self.automation.longitude)
+            } else {
+                None
+            };
+            let needs_theme = self.automation.scenes.iter().any(|s| {
+                s.enabled && s.conditions.theme != automation::ThemeCond::Any
+            });
+            let theme = if needs_theme {
+                let now_i = std::time::Instant::now();
+                match &self.smart_theme_cache {
+                    Some((at, val)) if at.elapsed() < Duration::from_secs(5) => *val,
+                    _ => {
+                        let val = automation::read_system_theme();
+                        self.smart_theme_cache = Some((now_i, val));
+                        val
+                    }
+                }
+            } else {
+                None
+            };
             let ctx = automation::SceneContext {
                 minute_of_day: minute,
                 weekday_mon0: weekday,
                 power: automation::read_power_state(),
                 outputs: screens.clone(),
+                sun_times,
+                theme,
             };
             let matched = automation::matching_scene(&self.automation.scenes, &ctx)
                 .map(|s| (s.id.clone(), s.action.clone()));
@@ -9205,6 +9277,18 @@ fn fmt_minute(m: u16) -> String {
     }
 }
 
+/// 经纬度输入框的显示文本（去掉多余的小数尾零）。
+fn fmt_coord(v: f64) -> String {
+    let s = format!("{v:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// 解析经纬度文本（限制范围；不合法返回 None）。
+fn parse_coord(s: &str, max_abs: f64) -> Option<f64> {
+    let v: f64 = s.trim().parse().ok()?;
+    (v.is_finite() && v.abs() <= max_abs).then_some(v)
+}
+
 fn fmt_interval(secs: u64) -> String {
     if secs % 60 == 0 {
         format!("{} 分钟", secs / 60)
@@ -9922,10 +10006,49 @@ impl AppModel {
         ));
         col = col.push(top);
         col = col.push(we_ui::label(
-            "规则从上到下按优先级匹配，命中第一条后每秒检查；动作变化时才切换，不覆盖同一条规则下的手动修改。",
+            "规则从上到下按优先级匹配，命中第一条后每秒检查；动作变化时才切换，不覆盖同一条规则下的手动修改。\
+             深浅色读取系统外观（XDG Desktop Portal color-scheme），读不到的环境下对应条件不会命中。",
             11.0,
             we_ui::ink_dim(),
         ));
+        let today_sun = automation::sun_times_today(self.automation.latitude, self.automation.longitude);
+        let mut loc = widget::column::with_capacity(3).spacing(spacing.space_xxs);
+        let mut coord_row = widget::row::with_capacity(4)
+            .spacing(6.0)
+            .align_y(Alignment::Center);
+        coord_row = coord_row
+            .push(we_ui::label("纬度", 11.0, we_ui::ink_text()))
+            .push(
+                widget::text_input("例如 39.90", &self.location_lat_text)
+                    .on_input(Message::LocationLatChanged)
+                    .width(Length::Fixed(150.0)),
+            )
+            .push(we_ui::label("经度", 11.0, we_ui::ink_text()))
+            .push(
+                widget::text_input("例如 116.40", &self.location_lon_text)
+                    .on_input(Message::LocationLonChanged)
+                    .width(Length::Fixed(150.0)),
+            );
+        loc = loc.push(coord_row);
+        let sun_info = match today_sun {
+            Some(automation::SunTimes::Normal { sunrise, sunset }) => {
+                format!("今日日出 {} · 日落 {}（本地时间，离线计算）", fmt_minute(sunrise), fmt_minute(sunset))
+            }
+            Some(automation::SunTimes::PolarDay) => "今日极昼".to_string(),
+            Some(automation::SunTimes::PolarNight) => "今日极夜".to_string(),
+            None => "未设置有效经纬度：日出日落条件不会命中（填所在城市坐标即可，离线计算，不联网）。".to_string(),
+        };
+        loc = loc.push(we_ui::label(sun_info, 10.5, we_ui::ink_dim()));
+        if (!self.location_lat_text.trim().is_empty() && parse_coord(&self.location_lat_text, 90.0).is_none())
+            || (!self.location_lon_text.trim().is_empty() && parse_coord(&self.location_lon_text, 180.0).is_none())
+        {
+            loc = loc.push(we_ui::label(
+                "坐标格式：纬度为 -90..90，经度为 -180..180（东经/北纬为正），小数用点号。",
+                10.5,
+                we_ui::ink_dim(),
+            ));
+        }
+        col = col.push(crate::ui::group_box("日出日落位置", loc));
         if self.automation.scenes.is_empty() {
             col = col.push(we_ui::label(
                 "还没有情景规则。先创建播放列表或配置档，再新建规则。",
@@ -10083,6 +10206,31 @@ impl AppModel {
                 ));
             }
             card = card.push(param_row("条件", cond_row.into()));
+
+            let mut env_row = widget::row::with_capacity(3)
+                .spacing(6.0)
+                .align_y(Alignment::Center);
+            env_row = env_row
+                .push(we_ui::icon_button(
+                    sc.conditions.daylight.label(),
+                    "weather-clear-symbolic",
+                    we_ui::gray_class(),
+                    Message::SceneDaylightCycle(sc.id.clone()),
+                ))
+                .push(we_ui::icon_button(
+                    sc.conditions.theme.label(),
+                    "weather-clear-night-symbolic",
+                    we_ui::gray_class(),
+                    Message::SceneThemeCycle(sc.id.clone()),
+                ));
+            if sc.conditions.daylight != automation::DaylightCond::Any && today_sun.is_none() {
+                env_row = env_row.push(we_ui::label(
+                    "（需先设置有效经纬度）",
+                    10.5,
+                    we_ui::ink_dim(),
+                ));
+            }
+            card = card.push(param_row("环境", env_row.into()));
             col = col.push(crate::ui::group_box(
                 if idx == 0 {
                     "情景规则（优先级最高）"

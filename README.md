@@ -97,7 +97,7 @@ systemctl --user enable --now wallpaper-hub.service
 
 - 壁纸库默认 `~/Pictures/Wallpapers`（遵循系统图片目录；每个子目录一条壁纸）；
   旧的 `~/Templates` 若存在会作为次级目录继续扫描。用 `WPHUB_LIBRARY_DIRS` 覆盖。
-- 界面：壁纸 / 创意工坊 / 下载 / 自动化 / 设置；自动化页可编辑播放列表、保存配置档、配置按时间/星期/电源/显示器组合触发的 Smart Scenes。工坊结果可直接下载到壁纸库。
+- 界面：壁纸 / 创意工坊 / 下载 / 自动化 / 设置；自动化页可编辑播放列表、保存配置档、配置按时间/星期/电源/显示器组合，以及日出日落（按本地经纬度离线计算）和系统深浅色触发的 Smart Scenes。工坊结果可直接下载到壁纸库。
 - 命令行：`we-ctl apply-scene <id|路径>`、`pause`、`status`（源码树里是
   `scripts/we-ctl`）；多屏可用 `--output <屏幕>` / `--outputs A,B` 定向，
   `we-ctl unassign` 取消逐屏绑定。

@@ -36,9 +36,10 @@ live wallpaper feature as unsupported.
 - **Ubuntu Desktop 24.04 (GNOME)**: hub UI only.
 - **Ubuntu Desktop 26.04 (GNOME 50, Wayland-only)**: hub UI only.
 - **Kubuntu 24.04 (Plasma 5.27 / Wayland)**: full support.
-- **Kubuntu 26.04 (Plasma 6.6 / Wayland)**: expected full support; packages for 26.04
-  must be built against that release's libraries (the 24.04 package is not
-  interchangeable).
+- **Kubuntu 26.04 (Plasma 6.6 / Wayland)**: expected full support with the same
+  universal package (`glibc ≥ 2.39`, built on Ubuntu 24.04); no per-release package is
+  needed. The 1.1.10 package was installed and smoke-tested in an Ubuntu 26.04 rootfs
+  (version + bundled FFmpeg); a real Kubuntu 26.04 Plasma session has not been tested.
 
 ## Other limitations outside COSMIC
 

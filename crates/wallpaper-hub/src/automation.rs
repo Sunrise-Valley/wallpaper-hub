@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const STATE_VERSION: u32 = 1;
 pub const ALL_DAYS_MASK: u8 = 0x7f;
@@ -198,6 +198,83 @@ impl PowerCond {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DaylightCond {
+    #[default]
+    Any,
+    Day,
+    Night,
+}
+
+impl DaylightCond {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "日出日落：任意",
+            Self::Day => "日出日落：白天",
+            Self::Night => "日出日落：夜晚",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            Self::Any => Self::Day,
+            Self::Day => Self::Night,
+            Self::Night => Self::Any,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeCond {
+    #[default]
+    Any,
+    Light,
+    Dark,
+}
+
+impl ThemeCond {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "深浅色：任意",
+            Self::Light => "深浅色：浅色",
+            Self::Dark => "深浅色：深色",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            Self::Any => Self::Light,
+            Self::Light => Self::Dark,
+            Self::Dark => Self::Any,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeState {
+    Light,
+    Dark,
+}
+
+/// 本地日出/日落结果（本地分钟数）；极昼/极夜单独表示。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SunTimes {
+    Normal { sunrise: u16, sunset: u16 },
+    PolarDay,
+    PolarNight,
+}
+
+impl SunTimes {
+    /// 当前本地分钟是否处于白天（[sunrise, sunset)）。
+    pub fn is_daytime(self, minute: u16) -> bool {
+        match self {
+            Self::PolarDay => true,
+            Self::PolarNight => false,
+            Self::Normal { sunrise, sunset } => time_matches(sunrise, sunset, minute),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SmartConditions {
     /// 本地时间分钟数 [0, 1440)；与 end_minute 组成左闭右开区间。
@@ -209,6 +286,12 @@ pub struct SmartConditions {
     pub power: PowerCond,
     /// None = 任意显示器集合；Some = 必须与该集合（顺序无关）完全一致。
     pub outputs: Option<Vec<String>>,
+    /// 日出/日落后的昼夜条件（需要 AutomationState 里配置经纬度；未配置时不会命中）。
+    #[serde(default)]
+    pub daylight: DaylightCond,
+    /// 系统外观深浅色（XDG Desktop Portal color-scheme；读不到时不会命中）。
+    #[serde(default)]
+    pub theme: ThemeCond,
 }
 
 impl Default for SmartConditions {
@@ -219,6 +302,8 @@ impl Default for SmartConditions {
             days_mask: ALL_DAYS_MASK,
             power: PowerCond::Any,
             outputs: None,
+            daylight: DaylightCond::Any,
+            theme: ThemeCond::Any,
         }
     }
 }
@@ -261,6 +346,8 @@ impl SmartScene {
         ) && day_matches(self.conditions.days_mask, ctx.weekday_mon0)
             && power_matches(self.conditions.power, ctx.power)
             && outputs_match(self.conditions.outputs.as_deref(), &ctx.outputs)
+            && daylight_matches(self.conditions.daylight, ctx.sun_times, ctx.minute_of_day)
+            && theme_matches(self.conditions.theme, ctx.theme)
     }
 }
 
@@ -296,6 +383,22 @@ pub fn power_matches(cond: PowerCond, state: Option<PowerState>) -> bool {
     }
 }
 
+pub fn daylight_matches(cond: DaylightCond, sun: Option<SunTimes>, minute: u16) -> bool {
+    match cond {
+        DaylightCond::Any => true,
+        DaylightCond::Day => sun.is_some_and(|s| s.is_daytime(minute)),
+        DaylightCond::Night => sun.is_some_and(|s| !s.is_daytime(minute)),
+    }
+}
+
+pub fn theme_matches(cond: ThemeCond, theme: Option<ThemeState>) -> bool {
+    match cond {
+        ThemeCond::Any => true,
+        ThemeCond::Light => theme == Some(ThemeState::Light),
+        ThemeCond::Dark => theme == Some(ThemeState::Dark),
+    }
+}
+
 pub fn outputs_match(req: Option<&[String]>, current: &[String]) -> bool {
     let Some(req) = req else {
         return true;
@@ -313,6 +416,10 @@ pub struct SceneContext {
     pub weekday_mon0: u8,
     pub power: Option<PowerState>,
     pub outputs: Vec<String>,
+    /// 今日日出/日落（由配置的经纬度离线计算；未配置 = None）。
+    pub sun_times: Option<SunTimes>,
+    /// 当前系统深浅色（读不到 = None）。
+    pub theme: Option<ThemeState>,
 }
 
 /// 返回第一条启用的、条件匹配的规则（列表顺序 = 优先级）。
@@ -337,6 +444,103 @@ pub fn local_now() -> (u16, u8) {
     let minute = ((tm.tm_hour.max(0) as u16) * 60 + tm.tm_min.max(0) as u16).min(1439);
     let weekday = ((tm.tm_wday + 6).rem_euclid(7)) as u8; // tm_wday: 0=Sun → Monday=0
     (minute, weekday)
+}
+
+/// 本地日期信息：`(本地分钟, 周一=0 星期, 年内第几天 1..=366, UTC 偏移分钟)`。
+fn local_date_info() -> Option<(u16, u8, u16, i32)> {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as libc::time_t)
+        .unwrap_or(0);
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ok = unsafe { !libc::localtime_r(&secs, &mut tm).is_null() };
+    if !ok {
+        return None;
+    }
+    let minute = ((tm.tm_hour.max(0) as u16) * 60 + tm.tm_min.max(0) as u16).min(1439);
+    let weekday = ((tm.tm_wday + 6).rem_euclid(7)) as u8;
+    let day_of_year = (tm.tm_yday.max(0) as u16 + 1).min(366);
+    let tz_offset_minutes = (tm.tm_gmtoff / 60) as i32;
+    Some((minute, weekday, day_of_year, tz_offset_minutes))
+}
+
+pub fn valid_coordinates(lat: f64, lon: f64) -> bool {
+    lat.is_finite() && lon.is_finite() && (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)
+}
+
+/// NOAA 简化太阳位置公式：给定纬度/经度（东经为正）、年内第几天和本地 UTC 偏移，
+/// 返回本地时间分钟表示的日出/日落；极昼/极夜返回对应枚举。
+pub fn sun_times_for_day(lat: f64, lon: f64, day_of_year: u16, tz_offset_minutes: i32) -> SunTimes {
+    let doy = (day_of_year.max(1) as f64) - 1.0;
+    let gamma = 2.0 * std::f64::consts::PI / 365.0 * (doy + 0.5);
+    let eqtime = 229.18
+        * (0.000075 + 0.001868 * gamma.cos()
+            - 0.032077 * gamma.sin()
+            - 0.014615 * (2.0 * gamma).cos()
+            - 0.040849 * (2.0 * gamma).sin());
+    let decl = 0.006918
+        - 0.399912 * gamma.cos()
+        + 0.070257 * gamma.sin()
+        - 0.006758 * (2.0 * gamma).cos()
+        + 0.000907 * (2.0 * gamma).sin()
+        - 0.002697 * (3.0 * gamma).cos()
+        + 0.00148 * (3.0 * gamma).sin();
+    let lat_r = lat.clamp(-89.9, 89.9).to_radians();
+    let zenith = 90.833_f64.to_radians();
+    let cos_ha = zenith.cos() / (lat_r.cos() * decl.cos()) - lat_r.tan() * decl.tan();
+    if cos_ha > 1.0 {
+        return SunTimes::PolarNight;
+    }
+    if cos_ha < -1.0 {
+        return SunTimes::PolarDay;
+    }
+    let ha_deg = cos_ha.clamp(-1.0, 1.0).acos().to_degrees();
+    let to_local = |utc_min: f64| -> u16 {
+        (((utc_min + tz_offset_minutes as f64).round() as i64).rem_euclid(1440)) as u16
+    };
+    SunTimes::Normal {
+        sunrise: to_local(720.0 - 4.0 * (lon + ha_deg) - eqtime),
+        sunset: to_local(720.0 - 4.0 * (lon - ha_deg) - eqtime),
+    }
+}
+
+/// 用当前本地日期计算今天的日出/日落；未配置有效经纬度或取不到本地时间时 None。
+pub fn sun_times_today(lat: Option<f64>, lon: Option<f64>) -> Option<SunTimes> {
+    let (lat, lon) = (lat?, lon?);
+    if !valid_coordinates(lat, lon) {
+        return None;
+    }
+    let (_, _, day_of_year, tz_offset_minutes) = local_date_info()?;
+    Some(sun_times_for_day(lat, lon, day_of_year, tz_offset_minutes))
+}
+
+/// 读取系统深浅色：XDG Desktop Portal `org.freedesktop.appearance color-scheme`
+/// （1=dark，2=light，0=未指定）。阻塞调用设 300ms 超时；没有 portal/D-Bus 时返回 None。
+pub fn read_system_theme() -> Option<ThemeState> {
+    let conn = zbus::blocking::connection::Builder::session()
+        .ok()?
+        .method_timeout(Duration::from_millis(300))
+        .build()
+        .ok()?;
+    let reply = conn
+        .call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.Settings"),
+            "Read",
+            &("org.freedesktop.appearance", "color-scheme"),
+        )
+        .ok()?;
+    let value: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
+    let mut value: zbus::zvariant::Value<'_> = value.into();
+    loop {
+        match value {
+            zbus::zvariant::Value::Value(inner) => value = *inner,
+            zbus::zvariant::Value::U32(1) => return Some(ThemeState::Dark),
+            zbus::zvariant::Value::U32(2) => return Some(ThemeState::Light),
+            _ => return None,
+        }
+    }
 }
 
 /// 读取当前电源状态（sysfs 尽力而为）。无电池/无法判断时返回 None。
@@ -390,7 +594,7 @@ pub struct PlaylistCursor {
     pub next_at_ms: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AutomationState {
     pub version: u32,
     pub playlists: Vec<Playlist>,
@@ -406,6 +610,11 @@ pub struct AutomationState {
     pub cursors: BTreeMap<String, PlaylistCursor>,
     /// 应用配置档时已按屏幕应用过的输出名（新接入的屏幕会补应用）。
     pub profile_applied_screens: Vec<String>,
+    /// Smart Scenes 日出日落条件使用的纬度/经度（东经为正）；None = 未设置。
+    #[serde(default)]
+    pub latitude: Option<f64>,
+    #[serde(default)]
+    pub longitude: Option<f64>,
 }
 
 impl Default for AutomationState {
@@ -422,6 +631,8 @@ impl Default for AutomationState {
             screen_sources: BTreeMap::new(),
             cursors: BTreeMap::new(),
             profile_applied_screens: Vec::new(),
+            latitude: None,
+            longitude: None,
         }
     }
 }
@@ -523,6 +734,12 @@ impl AutomationState {
         }
         self.profile_applied_screens.sort();
         self.profile_applied_screens.dedup();
+        if self.latitude.is_some_and(|v| !v.is_finite() || !(-90.0..=90.0).contains(&v)) {
+            self.latitude = None;
+        }
+        if self.longitude.is_some_and(|v| !v.is_finite() || !(-180.0..=180.0).contains(&v)) {
+            self.longitude = None;
+        }
     }
 
     pub fn playlist(&self, id: &str) -> Option<&Playlist> {
@@ -697,6 +914,8 @@ mod tests {
             weekday_mon0: 0, // 周一
             power: Some(PowerState::Ac),
             outputs: vec!["DP-1".into(), "HDMI-A-1".into()],
+            sun_times: None,
+            theme: None,
         };
         let mut a = SmartScene::new(
             "工作",
@@ -710,6 +929,8 @@ mod tests {
             days_mask: 0b0_0000_0001, // 周一
             power: PowerCond::Ac,
             outputs: Some(vec!["HDMI-A-1".into(), "DP-1".into()]),
+            daylight: DaylightCond::Any,
+            theme: ThemeCond::Any,
         };
         let mut b = SmartScene::new(
             "夜间",
@@ -723,6 +944,8 @@ mod tests {
             days_mask: ALL_DAYS_MASK,
             power: PowerCond::Any,
             outputs: None,
+            daylight: DaylightCond::Any,
+            theme: ThemeCond::Any,
         };
         assert!(a.matches(&ctx));
         assert!(!b.matches(&ctx));
@@ -759,6 +982,113 @@ mod tests {
         assert!(day_matches(ALL_DAYS_MASK, 6));
         assert!(day_matches(1, 0));
         assert!(!day_matches(1, 1));
+    }
+
+    #[test]
+    fn sun_times_equinox_beijing_and_polar() {
+        // 春分赤道（UTC）：日出 ~06:00、日落 ~18:00
+        match sun_times_for_day(0.0, 0.0, 80, 0) {
+            SunTimes::Normal { sunrise, sunset } => {
+                assert!((330..=390).contains(&sunrise), "equinox sunrise={sunrise}");
+                assert!((1050..=1110).contains(&sunset), "equinox sunset={sunset}");
+                assert!(sunrise < sunset);
+            }
+            other => panic!("expected normal sun times, got {other:?}"),
+        }
+        // 北京夏至（UTC+8）：日照约 04:45–19:45
+        match sun_times_for_day(39.9, 116.4, 172, 8 * 60) {
+            SunTimes::Normal { sunrise, sunset } => {
+                assert!((250..=330).contains(&sunrise), "beijing sunrise={sunrise}");
+                assert!((1130..=1220).contains(&sunset), "beijing sunset={sunset}");
+            }
+            other => panic!("expected normal sun times, got {other:?}"),
+        }
+        assert_eq!(sun_times_for_day(80.0, 0.0, 172, 0), SunTimes::PolarDay);
+        assert_eq!(sun_times_for_day(80.0, 0.0, 355, 0), SunTimes::PolarNight);
+        assert!(!valid_coordinates(91.0, 0.0));
+        assert!(!valid_coordinates(0.0, 181.0));
+        assert!(valid_coordinates(-33.9, 151.2));
+    }
+
+    #[test]
+    fn daylight_and_theme_conditions_match() {
+        let sun = SunTimes::Normal {
+            sunrise: 6 * 60,
+            sunset: 18 * 60,
+        };
+        assert!(daylight_matches(DaylightCond::Any, None, 0));
+        assert!(daylight_matches(DaylightCond::Day, Some(sun), 12 * 60));
+        assert!(!daylight_matches(DaylightCond::Day, Some(sun), 20 * 60));
+        assert!(daylight_matches(DaylightCond::Night, Some(sun), 20 * 60));
+        assert!(!daylight_matches(DaylightCond::Night, Some(sun), 12 * 60));
+        assert!(!daylight_matches(DaylightCond::Day, None, 12 * 60));
+        assert!(daylight_matches(DaylightCond::Day, Some(SunTimes::PolarDay), 0));
+        assert!(!daylight_matches(DaylightCond::Day, Some(SunTimes::PolarNight), 12 * 60));
+
+        assert!(theme_matches(ThemeCond::Any, None));
+        assert!(theme_matches(ThemeCond::Dark, Some(ThemeState::Dark)));
+        assert!(!theme_matches(ThemeCond::Dark, Some(ThemeState::Light)));
+        assert!(!theme_matches(ThemeCond::Light, None));
+
+        let mut scene = SmartScene::new(
+            "night-dark",
+            SmartAction::Playlist {
+                id: "pl".into(),
+            },
+        );
+        scene.conditions.daylight = DaylightCond::Night;
+        scene.conditions.theme = ThemeCond::Dark;
+        let mut ctx = SceneContext {
+            minute_of_day: 21 * 60,
+            weekday_mon0: 0,
+            power: None,
+            outputs: Vec::new(),
+            sun_times: Some(sun),
+            theme: Some(ThemeState::Dark),
+        };
+        assert!(scene.matches(&ctx));
+        ctx.minute_of_day = 12 * 60;
+        assert!(!scene.matches(&ctx), "白天不满足 Night");
+        ctx.minute_of_day = 21 * 60;
+        ctx.theme = Some(ThemeState::Light);
+        assert!(!scene.matches(&ctx), "浅色不满足 Dark");
+        ctx.theme = None;
+        assert!(!scene.matches(&ctx), "读不到系统外观时 Dark 不命中");
+    }
+
+    /// 真桌面会话测试（默认忽略）：验证 XDG Portal color-scheme 能读到 light/dark。
+    #[test]
+    #[ignore = "reads the session D-Bus portal; depends on the desktop environment"]
+    fn manual_portal_theme_e2e() {
+        let theme = read_system_theme();
+        eprintln!("[e2e] portal color-scheme => {theme:?}");
+        assert!(theme.is_some(), "当前会话应能读到 color-scheme（深色或浅色）");
+    }
+
+    #[test]
+    fn legacy_smart_conditions_default_new_fields() {
+        let old = r#"{"start_minute":480,"end_minute":1080,"days_mask":127,"power":"ac","outputs":null}"#;
+        let c: SmartConditions = serde_json::from_str(old).expect("旧 automation.json 应能读取");
+        assert_eq!(c.daylight, DaylightCond::Any);
+        assert_eq!(c.theme, ThemeCond::Any);
+        assert_eq!(c.power, PowerCond::Ac);
+
+        // 旧版 AutomationState 没有 latitude/longitude 字段：缺省应为 None。
+        let mut v = serde_json::to_value(AutomationState::default()).unwrap();
+        let obj = v.as_object_mut().unwrap();
+        obj.remove("latitude");
+        obj.remove("longitude");
+        let state: AutomationState = serde_json::from_value(v).unwrap();
+        assert_eq!(state.latitude, None);
+        assert_eq!(state.longitude, None);
+
+        // 越界坐标在 normalize 时清空。
+        let mut bad = AutomationState::default();
+        bad.latitude = Some(120.0);
+        bad.longitude = Some(200.0);
+        bad.normalize();
+        assert_eq!(bad.latitude, None);
+        assert_eq!(bad.longitude, None);
     }
 
     #[test]
