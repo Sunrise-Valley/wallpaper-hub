@@ -2,6 +2,16 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
+## 已完成（包含在 v1.1.9）
+
+- 修复内置 `effects/shimmer` 的窄形参截断（`rotateVec2(v_TexCoord, ...)`），离线场景 3704273480 特效 68/68 全部建成。
+- Hub 新增「自动化」页：播放列表编辑器与轮播（顺序/循环/随机、间隔、逐屏/全部启用）、配置档（保存当前布局/应用/热插拔补应用）、Smart Scenes（时间段/星期/电源/显示器组合条件 → 配置档或播放列表；日出日落/深浅色待后续）。
+- 设置页新增「省电」子页：部分遮挡/最大化/全屏/锁屏 × 正常/低速/暂停/终止；低速帧率与部分遮挡阈值可调；锁屏经 logind 查询；终止释放渲染/解码/音频/表面并在条件解除后自动重新 apply；COSMIC/KDE 支持部分遮挡几何，wlroots 仅全屏/最大化。
+- 跨屏拼接（Span）：`we-ctl span`、Hub 显示器设置、虚拟画布切片（scene/video/image）、热插拔重算与持久化。
+- 私有 FFmpeg 8.0.1 运行时（Docker Ubuntu 24.04 构建，LGPL-2.1+，关闭 GPL/nonfree/network，启用 VAAPI）内含 `libav*`/`libsw*` + `ffmpeg`/`ffprobe`，随包装入 `/usr/lib/wallpaper-hub/`，无系统 ffmpeg/libav 依赖。
+- 工坊详情页新增默认不勾选的可选「同时订阅到 Steam 创意工坊」复选框（独立于下载，用户主动点击才调用 Subscribe/Unsubscribe）。
+- **发布准备（2026-12-20）**：版本号升至 `1.1.9`，CHANGELOG 归入 `[1.1.9] - 2026-12-20`；产出 1 个通用 deb（24 MB，`14e5edbf…`）+ 1 个通用 RPM（26 MB，`9665898a…`），见 `dist/SHA256SUMS-1.1.9` 与 `dist/release-notes-1.1.9.md`；在 Ubuntu 24.04 和 Fedora 42 Docker 中实际安装并验证 `we-native --version` 与私有 FFmpeg 视频探针；测试：`we-scene` 45、`we-scene-render` 346、`we-native` 125、`wallpaper-hub` 245 passed / 5 ignored。
+
 ## 已完成（包含在 v1.1.8）
 
 - 移除内置官方资产，改为自动检测 Steam 目录：仓库与安装包不再携带 `we-assets/`

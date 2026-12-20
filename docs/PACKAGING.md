@@ -6,6 +6,7 @@ cut; historical 1.1.7 and earlier releases had per-target packages):
 | Target | Release asset name | Dependencies |
 |---|---|---|
 | Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_<version>_amd64.deb` | glibc ≥ 2.39, libva2, libdrm2, Wayland/XKB/EGL/Vulkan |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-<version>-1.x86_64.rpm` | glibc ≥ 2.39, libva/libva-drm, libdrm, Wayland/XKB/EGL/Vulkan, python3 |
 
 The package bundles its own **private FFmpeg runtime** under `/usr/lib/wallpaper-hub/`
 (shared libraries + `ffmpeg`/`ffprobe`, built once from the pinned LGPL FFmpeg source in
@@ -63,6 +64,17 @@ Debian 13, Ubuntu 24.04/24.10/25.04/25.10/26.04 and forky.
    with `dpkg-shlibdeps` (ignoring private libavs and keeping their real system deps such
    as `libva2`/`libdrm2`), and writes `dist/wallpaper-hub_<version>_amd64.deb`.
 
+3. Build the matching RPM from the same staged tree (Fedora 42 Docker only runs
+   `rpmbuild`; binaries still come from the Ubuntu 24.04 baseline to keep glibc 2.39):
+
+   ```sh
+   packaging/build-rpm.sh   # -> dist/wallpaper-hub-<version>-1.x86_64.rpm
+   ```
+
+   The spec (`packaging/rpm/wallpaper-hub.spec`) embeds the same private FFmpeg tree and
+   auto-generated ELF dependencies plus explicit sonames for `dlopen`'d EGL/Vulkan and
+   Python; `rpmbuild` runs as the invoking user (`--user`) so `dist/` stays removable.
+
 `dist/` is git-ignored. The default version comes from
 `crates/wallpaper-hub/Cargo.toml`; `VERSION=` overrides it for local test builds.
 Smoke-test the artifact by extracting it (`dpkg-deb -x`) and running
@@ -79,7 +91,7 @@ builds (Debian 13 / Kubuntu 24.04 / forky) are obsolete.
 2. Move the `[Unreleased]` notes in `CHANGELOG.md` to the new version.
 3. Run the tests in each crate (`cargo test --locked`; the Steam live tests are
    ignored by default).
-4. Build the FFmpeg bundle (`packaging/ffmpeg/build-bundle.sh`) and one universal package on Ubuntu 24.04.
+4. Build the FFmpeg bundle (`packaging/ffmpeg/build-bundle.sh`), the universal deb on Ubuntu 24.04, and the RPM from the same staged tree (`packaging/build-rpm.sh`).
 5. Verify the package (replace `<version>` with the version you built):
    ```sh
    dpkg-deb -f <deb> Package Version Architecture Depends
@@ -89,7 +101,7 @@ builds (Debian 13 / Kubuntu 24.04 / forky) are obsolete.
    ```
 6. Record the SHA-256 of each `.deb`.
 7. Commit, create an annotated tag, push `main` and the tag.
-8. Create a GitHub Release and attach the single `.deb`. Do not commit `dist/`.
+8. Create a GitHub Release and attach the `.deb` and `.rpm`. Do not commit `dist/`.
 
 ## Reproducibility
 

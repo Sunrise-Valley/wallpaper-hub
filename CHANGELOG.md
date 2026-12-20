@@ -4,7 +4,7 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.1.9] - 2026-12-20
 
 ### Added — 工坊页可选订阅
 
@@ -1034,6 +1034,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[1.1.9]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.8...v1.1.9
 [1.1.8]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.7...v1.1.8
 [1.1.7]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.5...v1.1.6

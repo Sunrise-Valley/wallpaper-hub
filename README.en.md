@@ -41,7 +41,7 @@ WebView.**
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub main window: installed wallpapers with details and properties">
 </p>
 
-**Version:** 1.1.8 ·
+**Version:** 1.1.9 ·
 [Website](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -79,17 +79,17 @@ offers an Xorg session to fall back to. Ubuntu users should use Kubuntu/Plasma. 
 
 ## Install
 
-Pick the package for your distribution (**not interchangeable**), from
-[Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases):
+Only **two packages** are needed now (deb + rpm; both bundle private FFmpeg and require
+glibc ≥ 2.39), from [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases):
 
-| System | Package | Dependencies |
+| System | Package | Notes |
 |---|---|---|
-| Debian 13 | `wallpaper-hub_1.1.8_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
-| Kubuntu 24.04 | `wallpaper-hub_1.1.8_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
-| Debian forky/sid (COSMIC test environment) | `wallpaper-hub_1.1.8_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.9_amd64.deb` | apt-family universal package; no system ffmpeg/libav required |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.9-1.x86_64.rpm` | dnf/zypper-family universal package; same bundled FFmpeg |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.8_amd64_debian13.deb
+sudo apt install ./wallpaper-hub_1.1.9_amd64.deb
+# or: sudo dnf install ./wallpaper-hub-1.1.9-1.x86_64.rpm
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
@@ -99,8 +99,8 @@ wlroots sessions) and `plasma-workspace.target` (KDE Plasma 5.27 / 6), so the UI
 kernel start with the session at login (on KDE, make sure the `enable` command above
 has been run).
 
-For other distributions or local changes, see [Building](docs/BUILDING.md), or run
-`packaging/build-deb.sh` on the target system.
+For other distributions (e.g. Arch/Nix) or local changes, see [Building](docs/BUILDING.md),
+or run `packaging/build-deb.sh` / `packaging/build-rpm.sh`.
 
 ## Quick start
 

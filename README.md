@@ -34,7 +34,7 @@
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub 主界面：已安装壁纸、右侧详情与属性面板">
 </p>
 
-**版本：** 1.1.8 ·
+**版本：** 1.1.9 ·
 [官网](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -71,17 +71,17 @@ GNOME 不实现 `wlr-layer-shell`；Ubuntu 26.04 还是 Wayland-only，已经没
 
 ## 安装
 
-按发行版选择包（**不能互换**），从
+现在只需要 **deb + rpm 两个包**（均内置私有 FFmpeg，glibc ≥ 2.39），从
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) 下载：
 
-| 系统 | 包 | 依赖 |
+| 系统 | 包 | 说明 |
 |---|---|---|
-| Debian 13 | `wallpaper-hub_1.1.8_amd64_debian13.deb` | `libav*61` / glibc ≥ 2.39 |
-| Kubuntu 24.04 | `wallpaper-hub_1.1.8_amd64_kubuntu24.04.deb` | `libav*60` / glibc ≥ 2.39 |
-| Debian forky/sid（COSMIC 测试环境） | `wallpaper-hub_1.1.8_amd64_forky-cosmic.deb` | `libav*63` / glibc ≥ 2.43 |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.9_amd64.deb` | apt 系通用包；不依赖系统 ffmpeg/libav |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.9-1.x86_64.rpm` | dnf/zypper 系通用包；同样内置 FFmpeg |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.8_amd64_debian13.deb
+sudo apt install ./wallpaper-hub_1.1.9_amd64.deb
+# 或者：sudo dnf install ./wallpaper-hub-1.1.9-1.x86_64.rpm
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
@@ -90,8 +90,8 @@ systemctl --user enable --now wallpaper-hub.service
 `plasma-workspace.target`（KDE Plasma 5.27 / 6）创建自启动链接；登录后界面与内核
 会随会话启动（KDE 若没有自动启动，确认执行过上面的 `enable`）。
 
-其它发行版或需要改代码：按 [构建](docs/BUILDING.md) 编译，或在本机运行
-`packaging/build-deb.sh` 生成依赖匹配的包。
+其它发行版（如 Arch/Nix）或需要改代码：按 [构建](docs/BUILDING.md) 编译，或运行
+`packaging/build-deb.sh` / `packaging/build-rpm.sh` 生成对应包。
 
 ## 快速使用
 
