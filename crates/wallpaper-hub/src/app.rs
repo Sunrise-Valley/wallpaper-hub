@@ -4457,6 +4457,9 @@ impl AppModel {
             .unwrap_or_else(|| format!("工坊依赖 {id}"));
         let total = item.as_ref().map(|i| i.size_bytes).unwrap_or(0);
         steam::start_download(id.clone(), target_root, kind)?;
+        // 重试 / 重新下载：先把同一条目的旧记录移出「最近任务」。否则重试成功后
+        // 失败记录还会留在列表里（带一个可再点的「重试」），同一 id 出现两条结果。
+        self.download_history.retain(|r| r.id != id);
         self.error = None;
         self.steam_note = Some(format!("开始下载：{title}"));
         self.downloads.push(DownloadState {

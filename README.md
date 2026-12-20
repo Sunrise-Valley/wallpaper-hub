@@ -34,7 +34,7 @@
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub 主界面：已安装壁纸、右侧详情与属性面板">
 </p>
 
-**版本：** 1.1.9 ·
+**版本：** 1.1.10 ·
 [官网](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -76,12 +76,12 @@ GNOME 不实现 `wlr-layer-shell`；Ubuntu 26.04 还是 Wayland-only，已经没
 
 | 系统 | 包 | 说明 |
 |---|---|---|
-| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.9_amd64.deb` | apt 系通用包；不依赖系统 ffmpeg/libav |
-| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.9-1.x86_64.rpm` | dnf/zypper 系通用包；同样内置 FFmpeg |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.10_amd64.deb` | apt 系通用包；不依赖系统 ffmpeg/libav |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.10-1.x86_64.rpm` | dnf/zypper 系通用包；同样内置 FFmpeg |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.9_amd64.deb
-# 或者：sudo dnf install ./wallpaper-hub-1.1.9-1.x86_64.rpm
+sudo apt install ./wallpaper-hub_1.1.10_amd64.deb
+# 或者：sudo dnf install ./wallpaper-hub-1.1.10-1.x86_64.rpm
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```

@@ -4,6 +4,25 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.10] - 2026-12-20
+
+维护版本：修复多屏 wlroots 遮挡误休眠与下载重试后「最近任务」残留旧记录，并补充容器化验收记录。
+
+### Fixed
+
+* 多屏 wlroots 遮挡：旧版 sway（1.10）在窗口进入全屏时只发 `output_leave` 而不发
+  `output_enter`，导致窗口输出集合变空、被保守判定为“存在于所有屏幕”，全屏在副屏时
+  连主屏壁纸也一起终止/休眠。窗口全屏/最大化且输出集合为空时改用最近一次已知输出归属，
+  新增单测；已在 sway 1.10.1 双虚拟输出上验证只有全屏所在屏休眠、移回另一屏后正确切换。
+* Hub「最近任务」：重试或重新下载同一工坊条目时先清理该 id 的旧记录，避免重试成功后
+  列表同时留下旧的失败行（带可再点的「重试」）与新的结果行。
+
+### Tests
+
+* 新增忽略的真网络测试 `wp::steam::tests::manual_subscribe_e2e`：用已保存账号验证无效
+  条目订阅失败、订阅后 Steam 订阅列表 `inlist=true`、取消订阅后 `false`，结束时恢复
+  初始状态；默认不随常规测试运行。
+
 ## [1.1.9] - 2026-12-20
 
 ### Added — 工坊页可选订阅
@@ -1034,6 +1053,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[1.1.10]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.9...v1.1.10
 [1.1.9]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.8...v1.1.9
 [1.1.8]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.7...v1.1.8
 [1.1.7]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.6...v1.1.7

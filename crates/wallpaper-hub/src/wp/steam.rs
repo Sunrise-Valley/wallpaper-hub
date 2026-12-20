@@ -1709,6 +1709,125 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 用真实账号查询某个工坊条目是否已在订阅列表里（只读）。
+    async fn query_in_subscription_list(id: u64) -> bool {
+        let saved = load_token().expect("需要已保存的 Steam token");
+        let client = LoginBuilder::new()
+            .device_name("wallpaper-hub")
+            .with_refresh_token(saved.account, saved.refresh_token)
+            .login()
+            .await
+            .expect("Steam 登录");
+        let req = steamroom::generated::CPublishedFileAreFilesInSubscriptionListRequest {
+            appid: Some(APPID),
+            publishedfileids: vec![id],
+            listtype: Some(0),
+            filetype: None,
+            workshopfiletype: None,
+        };
+        let resp = client
+            .call_service_method(
+                "PublishedFile.AreFilesInSubscriptionList#1",
+                &req.encode_to_vec(),
+            )
+            .await
+            .expect("查询订阅列表");
+        let parsed: steamroom::generated::CPublishedFileAreFilesInSubscriptionListResponse =
+            resp.decode().expect("解析订阅列表");
+        parsed
+            .files
+            .iter()
+            .any(|f| f.publishedfileid == Some(id) && f.inlist.unwrap_or(false))
+    }
+
+    /// 真网络测试（**默认忽略**）：用已保存账号验证工坊订阅/取消订阅端到端：
+    /// ① 无效条目订阅必须失败（协议返回错误，不能静默成功）；
+    /// ② 通过 `start_subscribe` 事件路径订阅 → Steam 订阅列表确认 inlist=true；
+    /// ③ 取消订阅 → 列表确认 inlist=false；
+    /// ④ 结束时恢复测试前的订阅状态（不留下账号副作用）。
+    ///
+    /// 运行：`cargo test --release -p wallpaper-hub -- --ignored manual_subscribe_e2e --nocapture`
+    /// 条目可用 `WPHUB_TEST_SUB_ID` 覆盖（默认用较小的素材条目 2098390419）。
+    #[test]
+    #[ignore = "hits Steam with the saved account and toggles a workshop subscription"]
+    fn manual_subscribe_e2e() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let id = std::env::var("WPHUB_TEST_SUB_ID").unwrap_or_else(|_| "2098390419".to_string());
+        let id_num: u64 = id.parse().expect("测试条目 id 必须是数字");
+
+        // ① 无效条目：真实请求必须返回错误（服务端 EResult 失败）。
+        let bad = "9999999999";
+        let err = subscribe_blocking(bad, true).expect_err("无效工坊条目订阅应失败");
+        eprintln!("[e2e] 无效条目订阅失败（符合预期）：{err}");
+
+        let initial = rt.block_on(query_in_subscription_list(id_num));
+        eprintln!("[e2e] 条目 {id} 初始订阅状态：{initial}");
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *TX.lock().unwrap() = Some(tx);
+
+        let wait_done = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Event>, want: bool| {
+            let id = id.clone();
+            let fut = async move {
+                tokio::time::timeout(Duration::from_secs(120), async {
+                    loop {
+                        match rx.recv().await {
+                            Some(Event::SubscribeDone { id: rid, subscribed })
+                                if rid == id && subscribed == want =>
+                            {
+                                return Ok(());
+                            }
+                            Some(Event::SubscribeFailed { id: rid, error }) if rid == id => {
+                                return Err(format!("订阅操作失败：{error}"));
+                            }
+                            Some(_) => {}
+                            None => return Err("Steam 事件通道关闭".to_string()),
+                        }
+                    }
+                })
+                .await
+                .map_err(|_| "等待订阅事件超时".to_string())?
+            };
+            rt.block_on(fut)
+        };
+        let wait_state = |want: bool| {
+            let mut last = !want;
+            for _ in 0..10 {
+                last = rt.block_on(query_in_subscription_list(id_num));
+                if last == want {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            eprintln!("[e2e] 等待订阅状态变为 {want} 超时，当前={last}");
+            false
+        };
+
+        if !initial {
+            start_subscribe(&id, true).expect("start subscribe");
+            wait_done(&mut rx, true).expect("订阅事件");
+            assert!(wait_state(true), "订阅后 Steam 订阅列表应显示 inlist=true");
+
+            start_subscribe(&id, false).expect("start unsubscribe");
+            wait_done(&mut rx, false).expect("取消订阅事件");
+            assert!(wait_state(false), "取消订阅后订阅列表应显示 inlist=false");
+            eprintln!("[e2e] 订阅 → 列表 true → 取消订阅 → 列表 false：全部通过");
+        } else {
+            // 测试前已订阅（可能是用户自己的订阅）：先取消再订回来，验证两条路径并恢复原状。
+            start_subscribe(&id, false).expect("start unsubscribe");
+            wait_done(&mut rx, false).expect("取消订阅事件");
+            assert!(wait_state(false), "取消订阅后订阅列表应显示 inlist=false");
+
+            start_subscribe(&id, true).expect("start subscribe");
+            wait_done(&mut rx, true).expect("订阅事件");
+            assert!(wait_state(true), "重新订阅后订阅列表应显示 inlist=true");
+            eprintln!("[e2e] 初始已订阅：取消 → false → 重新订阅 → true（已恢复原状）");
+        }
+    }
+
     #[test]
     fn cancel_targets_only_the_named_job_and_guard_removes_it() {
         let a = Arc::new(AtomicBool::new(false));

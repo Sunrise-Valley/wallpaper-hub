@@ -3060,6 +3060,10 @@ struct WindowFacts {
     /// 窗口所在的输出名（COSMIC Geometry / KDE geometry / wlr output_enter）；
     /// 空 = 未知（按所有输出处理）；多屏 worker 只统计与自己输出有交集的窗口
     outputs: Vec<String>,
+    /// 最近一次已知的输出名：旧版 wlroots/sway（如 sway 1.10）在窗口全屏时发
+    /// `output_leave` 而不发 `output_enter`，导致 `outputs` 为空；全屏/最大化时用它兜底，
+    /// 避免把「全屏在副屏」误判成所有屏幕都该休眠。
+    last_output: Option<String>,
     /// 有没有哪个输出上铺满了整块屏幕（geometry 覆盖；wlroots 协议无几何，靠 fullscreen 状态）
     covers_output: bool,
     /// 窗口几何覆盖其所在输出的面积百分比（0..=100；COSMIC/KDE 能算，wlroots 恒 0）
@@ -3069,6 +3073,26 @@ struct WindowFacts {
     /// KDE：是否已收到 initial_state（首批事件成组，避免中途重算造成睡→醒抖动）
     initialized: bool,
     closed: bool,
+}
+
+impl WindowFacts {
+    /// 当前窗口是否遮掩 `target` 输出。空输出集 = 未知（保守按所有输出处理）；
+    /// 但全屏/最大化窗口在旧版 sway 会先 `output_leave` 让集合变空，此时回退到最近
+    /// 已知输出，避免多屏把整张桌面的壁纸都休眠掉。
+    fn matches_target(&self, target: Option<&str>) -> bool {
+        if !self.outputs.is_empty() {
+            return outputs_match_target(&self.outputs, target);
+        }
+        if self.fullscreen || self.maximized {
+            if let Some(last) = self.last_output.as_deref() {
+                return match target {
+                    Some(t) => last == t,
+                    None => true,
+                };
+            }
+        }
+        outputs_match_target(&[], target)
+    }
 }
 
 impl Wall {
@@ -7402,6 +7426,7 @@ fn apply_kde_geometry(
     match best {
         Some((name, area, (ox, oy, ow, oh))) => {
             let tol = 4i64;
+            f.last_output = Some(name.clone());
             f.outputs = vec![name];
             f.covers_output = x as i64 <= ox as i64 + tol
                 && y as i64 <= oy as i64 + tol
@@ -7463,7 +7488,7 @@ impl Wall {
     /// 但合成器可能已经不再给背景层送 frame callback ⇒ 不能把"交帧没回来"当成
     /// 合成器死了去退出。
     fn window_on_target(&self, f: &WindowFacts) -> bool {
-        outputs_match_target(&f.outputs, self.target_output.as_deref())
+        f.matches_target(self.target_output.as_deref())
     }
 
     fn any_window_covering(&self) -> bool {
@@ -7724,6 +7749,28 @@ mod sleep_tests {
     }
 
     #[test]
+    fn fullscreen_with_empty_outputs_falls_back_to_last_known_output() {
+        // sway 1.10：全屏时发 output_leave 而不发 output_enter，outputs 暂时为空。
+        let f = WindowFacts {
+            fullscreen: true,
+            last_output: Some("DP-1".to_string()),
+            ..Default::default()
+        };
+        assert!(!f.matches_target(Some("HDMI-A-1")));
+        assert!(f.matches_target(Some("DP-1")));
+        assert!(f.matches_target(None));
+        // 非全屏/最大化时仍按未知处理（保守匹配所有输出）
+        let normal = WindowFacts {
+            last_output: Some("DP-1".to_string()),
+            ..Default::default()
+        };
+        assert!(normal.matches_target(Some("HDMI-A-1")));
+        // 没有历史输出时保持旧保守行为
+        let unknown = WindowFacts { fullscreen: true, ..Default::default() };
+        assert!(unknown.matches_target(Some("HDMI-A-1")));
+    }
+
+    #[test]
     fn kde_grant_entry_matches_packaged_desktop_file() {
         let generated = kde_grant_desktop_content("/usr/bin/we-native");
         let packaged = include_str!("../../../packaging/wallpaper-hub-kernel.desktop");
@@ -7831,6 +7878,7 @@ impl Dispatch<ct::zcosmic_toplevel_handle_v1::ZcosmicToplevelHandleV1, Arc<Mutex
                     let info = state.output_state.info(&output);
                     let oname = info.as_ref().and_then(|i| i.name.clone());
                     if let Some(n) = oname.clone() {
+                        f.last_output = Some(n.clone());
                         f.outputs = vec![n];
                     }
                     if let Some((ow, oh)) = info.as_ref().and_then(|i| i.logical_size) {
@@ -7988,8 +8036,9 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Wall {
                 if let Some(name) = name {
                     let mut f = facts.lock().unwrap();
                     if !f.outputs.contains(&name) {
-                        f.outputs.push(name);
+                        f.outputs.push(name.clone());
                     }
+                    f.last_output = Some(name);
                 }
             }
             Event::OutputLeave { output } => {

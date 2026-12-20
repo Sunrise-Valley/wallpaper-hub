@@ -2,6 +2,45 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
+## 已完成（包含在 v1.1.10）
+
+- 修复 wlroots/sway 1.10 全屏窗口输出归属：全屏时只发 `output_leave` 导致所有屏幕一起休眠；全屏/最大化且输出集合为空时回退到最近已知输出，新增单测，实际在 sway 1.10.1 双虚拟输出验证。
+- 修复 Hub 下载重试/重新下载后「最近任务」残留同 id 旧失败记录（重试开始时清理旧记录）。
+- 新增忽略测试 `wp::steam::tests::manual_subscribe_e2e`，并用真实账号验证订阅/取消订阅与订阅列表状态。
+- 完成 KDE KWin 6.3.6 虚拟后端与 headless sway 容器化验收：遮挡省电、终止/恢复、跨屏 span 截图像素核对与输出热插拔；日志与截图见 `scratch/artifacts/validation-1.1.9/`。
+- **发布准备（2026-12-20）**：版本号升至 `1.1.10`；通用 deb `wallpaper-hub_1.1.10_amd64.deb`（`867ff36f…`，glibc ≥ 2.39）与 RPM `wallpaper-hub-1.1.10-1.x86_64.rpm`（`9b9165c3…`）；测试：`we-native` 126 passed、`wallpaper-hub` 245 passed / 6 ignored（另 `manual_subscribe_e2e` 真网络通过）。
+
+## 后续验证记录（2026-12-20，v1.1.9 之后，容器/虚拟输出）
+
+> 本机只有 COSMIC 单屏；这轮用 Docker 里的 KWin 虚拟后端与 headless sway 做验收，
+> 仍不能替代真实 KDE 会话注销重登、真实 logind 锁屏时序与物理显示器混合缩放。
+
+- **KDE（Debian trixie 容器，KWin 6.3.6 `--virtual` 2 块 1920×1080 输出）**：
+  - 补齐 `/etc/xdg/menus/plasma-applications.menu` 并重建 KService 缓存后，
+    `org_kde_plasma_window_management` 授权与绑定成功（验证了打包的隐藏 desktop 条目）。
+  - 窗口 800×600 在阈值 30% 下为 normal、阈值 10% 下为 partial；全屏触发
+    `fullscreen → terminate`，退出全屏自动重新拉起图片并重建层壳表面（日志出现新的
+    `configure` / `已上屏`）；`lock` 命令触发终止/解锁恢复；两输出 span 切片日志正确
+    （3840×1080 画布，左右各 1920 切片）。
+  - 未覆盖：真实 logind 锁屏轮询（容器无 systemd-logind）、真实 KDE 注销重登、
+    物理显示器混合缩放。
+- **wlroots / sway（Debian trixie sway 1.10.1 headless，2 块 1280×720 输出）**：
+  - 真实 span 截图（grim）：2560×720 四色测试图在左右两块输出上分别显示红/绿与蓝/黄，
+    像素逐点核对通过；`create_output` 热插拔后自动拉起新 worker、span 重算并正确切片；
+    `output unplug` 后停止 worker 并清除 span。
+  - 发现并修复：sway 1.10 全屏时只发 `output_leave` 不发 `output_enter`，导致双屏都被
+    判定为全屏终止；修复后补丁二进制在 sway 1.10.1 上验证全屏在 HEADLESS-2 时只有
+    HEADLESS-2 休眠、移回 HEADLESS-1 后只有 HEADLESS-1 休眠（新增单测）。
+  - 未覆盖：真实 GPU/混合刷新率/分数缩放与物理热插拔；wlroots 协议不提供窗口几何，
+    部分遮挡在这些合成器上仍只支持全屏/最大化。
+- **真实 Steam 账号（宿主已保存 token，经 `manual_subscribe_e2e`）**：
+  - 无效条目订阅返回 `FileNotFound`；条目 `2098390419` 订阅 → 在订阅列表
+    `AreFilesInSubscriptionList` 查询到 `inlist=true` → 取消订阅 → `false`；测试结束
+    恢复初始状态。新增该忽略测试便于回归。
+- **依赖下载 GUI 手工流程**：修复了重试/重新下载后「最近任务」残留同 id 旧失败记录的问题
+  （重试开始时清理旧记录）；真实鼠标点击「重试」与依赖完成后父壁纸自动重载的 GUI 手工
+  验收仍未做鼠标自动化，留待本机手工确认。
+
 ## 已完成（包含在 v1.1.9）
 
 - 修复内置 `effects/shimmer` 的窄形参截断（`rotateVec2(v_TexCoord, ...)`），离线场景 3704273480 特效 68/68 全部建成。
