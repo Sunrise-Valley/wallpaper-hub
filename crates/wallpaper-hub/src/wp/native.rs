@@ -168,6 +168,13 @@ pub fn cmd_audio_sink(spec: &str) -> String {
     format!(r#"{{"cmd":"audio","sink":"{}"}}"#, json_escape(spec))
 }
 
+/// 指定壁纸音轨由哪块屏幕负责出声：`primary` = 跟随主屏（默认）；否则是输出连接器名。
+/// 始终单路播放；指定屏断开时由内核回退主屏。
+pub fn cmd_set_sound_owner(owner: &str) -> String {
+    let owner = crate::config::normalize_sound_owner(owner);
+    format!(r#"{{"cmd":"sound_owner","owner":"{}"}}"#, json_escape(&owner))
+}
+
 /// 一个可用输出设备（内核 `audio sinks` 回执里的一条）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SinkInfo {
@@ -498,6 +505,10 @@ pub struct Status {
     /// 当前跨屏拼接（span）涉及哪些输出；空 = 未开启
     pub span: Vec<String>,
     pub span_all: bool,
+    /// `status.sound_owner`：用户配置的壁纸声音归属（`"primary"` 或输出名；旧内核为空）
+    pub sound_owner: String,
+    /// `status.audio_owner`：当前实际负责出声的输出（指定屏断开时会回退主屏；旧内核为空）
+    pub audio_owner: String,
 }
 
 /// 多屏状态里的一块屏幕（`status.screens[]`）。
@@ -604,6 +615,8 @@ impl Status {
             policy_mode: raw_value(json, "policy_mode").unwrap_or_default(),
             span: parse_span_ids(json),
             span_all: get_bool(json, "span_all"),
+            sound_owner: raw_value(json, "sound_owner").unwrap_or_default(),
+            audio_owner: raw_value(json, "audio_owner").unwrap_or_default(),
         })
     }
 }
@@ -1179,6 +1192,34 @@ mod tests {
             cmd_audio_sink(r#"a"b\c"#),
             r#"{"cmd":"audio","sink":"a\"b\\c"}"#
         );
+    }
+
+    #[test]
+    fn sound_owner_request_lines_are_exact() {
+        assert_eq!(
+            cmd_set_sound_owner(""),
+            r#"{"cmd":"sound_owner","owner":"primary"}"#
+        );
+        assert_eq!(
+            cmd_set_sound_owner(" primary "),
+            r#"{"cmd":"sound_owner","owner":"primary"}"#
+        );
+        assert_eq!(
+            cmd_set_sound_owner("DP-1"),
+            r#"{"cmd":"sound_owner","owner":"DP-1"}"#
+        );
+        assert_eq!(
+            cmd_set_sound_owner(r#"a"b\c"#),
+            r#"{"cmd":"sound_owner","owner":"a\"b\\c"}"#
+        );
+        let st = Status::parse(
+            r#"{"ok":true,"sound_owner":"DP-1","audio_owner":"DP-1"}"#,
+        )
+        .unwrap();
+        assert_eq!(st.sound_owner, "DP-1");
+        assert_eq!(st.audio_owner, "DP-1");
+        let old = Status::parse(r#"{"ok":true}"#).unwrap();
+        assert!(old.sound_owner.is_empty() && old.audio_owner.is_empty());
     }
 
     /// 列 sink 的回执解析：正常 / 空 / **枚举失败（如实报错）** / 脏数据。

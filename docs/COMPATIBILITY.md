@@ -52,9 +52,10 @@ live wallpaper feature as unsupported.
   renderer, frame pacing and occlusion sleep. Spanning one wallpaper across outputs is
   supported (`we-ctl span` or Settings → Displays): outputs are laid out by their logical
   position/size into a virtual canvas and each renders its slice. Scene/video audio plays
-  from the primary output only; non-primary
+  from the primary output by default (single route; Settings → Audio can assign another
+  output as the single audio owner, falling back to primary on disconnect); non-primary
   outputs use `wl_pointer` for pointer-driven effects (the global cursor session is
-  attached to the primary output).
+  attached to the primary output). Video wallpaper audio is not played yet.
 - Occlusion sleep is implemented per compositor protocol: COSMIC
   (`zcosmic_toplevel_info_v1`), wlroots (`zwlr_foreign_toplevel_manager_v1`, e.g. sway /
   Hyprland / Wayfire), and KDE Plasma (`org_kde_plasma_window_management`). GNOME has

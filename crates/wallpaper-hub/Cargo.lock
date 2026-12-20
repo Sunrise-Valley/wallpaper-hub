@@ -6680,7 +6680,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-hub"
-version = "1.1.10"
+version = "1.1.11"
 dependencies = [
  "cosmic-client-toolkit",
  "cosmic-protocols",

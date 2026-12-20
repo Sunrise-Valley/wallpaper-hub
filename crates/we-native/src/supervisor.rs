@@ -12,7 +12,8 @@
 //! * 代理控制面：`apply` 支持 `"output"` / `"outputs"` 目标，省略 = 所有屏幕（复制）；
 //!   `status` 返回主屏字段（向后兼容）+ `screens` 数组（每屏状态 + 分配来源）。
 //!
-//! 只有主屏 worker 播场景声音；其他 worker 用 `WE_OUTPUT_AUDIO=0` 关闭。
+//! 壁纸音轨默认只由主屏 worker 播放；用户可指定某块输出负责出声（仍保持单路，
+//! 其它 worker 用 `WE_OUTPUT_AUDIO=0` 关闭），指定输出断开时回退主屏。
 //! 所有 worker 通过 PR_SET_PDEATHSIG 随 supervisor 退出，systemd 停服务时不会留孤儿。
 
 use std::collections::{BTreeMap, HashMap};
@@ -509,6 +510,12 @@ struct Supervisor {
     last_lock_check: Instant,
     /// 上次发给每个 worker 的 span 指令（避免每轮重复下发）
     last_span: HashMap<String, String>,
+    /// 用户指定的壁纸声音归属（None = 跟随主屏）。
+    sound_owner: Option<String>,
+    /// 当前实际负责出声的输出（指定屏断开时回退主屏）。
+    audio_owner: Option<String>,
+    /// 上次下发给每个 worker 的 output_audio 开关，避免重复发送。
+    last_audio: HashMap<String, bool>,
 }
 
 /// 主屏切换时需要重建哪些正在运行的 worker。
@@ -529,6 +536,23 @@ fn primary_switch_respawn(
         }
     }
     out
+}
+
+/// 解析当前实际负责壁纸音轨的输出：指定屏在线就用它；否则回退主屏；再不行用第一块
+/// 已连接的输出。`configured` 为空或 `"primary"` = 跟随主屏。
+fn resolve_audio_owner(
+    configured: &str,
+    primary: Option<&str>,
+    connected: &[String],
+) -> Option<String> {
+    let c = configured.trim();
+    if !c.is_empty() && !c.eq_ignore_ascii_case("primary") && connected.iter().any(|n| n == c) {
+        return Some(c.to_string());
+    }
+    if let Some(p) = primary.filter(|p| connected.iter().any(|n| n == *p)) {
+        return Some(p.to_string());
+    }
+    connected.first().cloned()
 }
 
 fn runtime_dir() -> PathBuf {
@@ -575,6 +599,9 @@ impl Supervisor {
             locked: false,
             last_lock_check: Instant::now() - Duration::from_secs(10),
             last_span: HashMap::new(),
+            sound_owner: None,
+            audio_owner: None,
+            last_audio: HashMap::new(),
         }
     }
 
@@ -659,6 +686,7 @@ impl Supervisor {
         if let Some(mut w) = self.workers.remove(name) {
             eprintln!("[多屏] 停止 {name} 的 worker（{why}，pid={}）", w.child.id());
             self.last_span.remove(name);
+            self.last_audio.remove(name);
             w.stop();
         }
     }
@@ -671,6 +699,17 @@ impl Supervisor {
         }
         self.last_spawn.insert(name.to_string(), Instant::now());
         let is_primary = self.primary.as_deref() == Some(name);
+        let mut connected_for_audio = self.connected_names();
+        if !connected_for_audio.iter().any(|n| n == name) {
+            connected_for_audio.push(name.to_string());
+        }
+        let audio_on = resolve_audio_owner(
+            self.sound_owner.as_deref().unwrap_or("primary"),
+            self.primary.as_deref(),
+            &connected_for_audio,
+        )
+        .as_deref()
+            == Some(name);
         let sock = self
             .runtime_dir
             .join(format!("w-{}-{}.sock", std::process::id(), self.seq));
@@ -689,7 +728,7 @@ impl Supervisor {
             .arg("--surface-output")
             .arg(name)
             .env("WPHUB_WORKER", "1")
-            .env("WE_OUTPUT_AUDIO", if is_primary { "1" } else { "0" });
+            .env("WE_OUTPUT_AUDIO", if audio_on { "1" } else { "0" });
         if !is_primary {
             cmd.env("WE_POINTER_GLOBAL", "0");
         }
@@ -857,8 +896,50 @@ impl Supervisor {
                 self.spawn_worker(name);
             }
         }
-        // 5) 跨屏拼接几何：拓扑/分辨率变化时同步切片
+        // 5) 壁纸声音归属：主屏/输出/用户指定变化时同步；不重启 worker
+        self.sync_audio_owner();
+        // 6) 跨屏拼接几何：拓扑/分辨率变化时同步切片
         self.sync_span();
+    }
+
+    /// 根据当前主屏/已连接输出/用户指定，把壁纸音轨归属同步给所有 worker
+    /// （运行时 `output_audio` 命令切换，不重启 worker、不打断画面）。
+    fn sync_audio_owner(&mut self) {
+        let connected = self.connected_names();
+        let configured = self.sound_owner.as_deref().unwrap_or("primary");
+        let target = resolve_audio_owner(configured, self.primary.as_deref(), &connected);
+        if self.audio_owner != target {
+            let c = configured.trim();
+            if !c.is_empty()
+                && !c.eq_ignore_ascii_case("primary")
+                && target.as_deref() != Some(c)
+            {
+                match target.as_deref() {
+                    Some(eff) => println!("[多屏] 壁纸声音归属：指定的 {c} 未连接，回退 {eff}"),
+                    None => println!("[多屏] 壁纸声音归属：指定的 {c} 未连接，且没有可出声的屏幕"),
+                }
+            } else {
+                match target.as_deref() {
+                    Some(eff) => println!("[多屏] 壁纸声音归属 → {eff}"),
+                    None => println!("[多屏] 壁纸声音归属：无可用屏幕"),
+                }
+            }
+            self.audio_owner = target.clone();
+        }
+        for name in connected {
+            let on = target.as_deref() == Some(name.as_str());
+            if self.last_audio.get(&name) == Some(&on) {
+                continue;
+            }
+            let line = format!("{{\"cmd\":\"output_audio\",\"on\":{on}}}");
+            let Some(w) = self.workers.get(&name) else { continue };
+            match w.query(&line, STATUS_TIMEOUT) {
+                Ok(_) => {
+                    self.last_audio.insert(name, on);
+                }
+                Err(e) => eprintln!("[多屏] {name} 切换声音归属失败：{e}"),
+            }
+        }
     }
 
     /// 根据各 worker 报告的输出逻辑几何，计算 span 虚拟画布并下发切片。
@@ -973,10 +1054,24 @@ impl Supervisor {
             .unwrap_or_else(|| {
                 "{\"ok\":true,\"kind\":\"none\",\"path\":\"\",\"playing\":false,\"suppressed\":false,\"user_paused\":false,\"outputs\":0,\"screens\":[]}".to_string()
             });
+        let sound_owner_json = format!(
+            "\"{}\"",
+            serve::jesc(self.sound_owner.as_deref().unwrap_or("primary"))
+        );
+        let audio_owner_json = format!(
+            "\"{}\"",
+            serve::jesc(self.audio_owner.as_deref().unwrap_or(""))
+        );
         // 顶层字段作主屏/有内容屏的兼容摘要；outputs 报实际屏幕数
         if top.contains("\"screens\":") {
             // 极小占位串已经带 screens，直接替换
-            return top;
+            return inject_fields(
+                top,
+                &[
+                    ("sound_owner", sound_owner_json),
+                    ("audio_owner", audio_owner_json),
+                ],
+            );
         }
         top = replace_num_field(&top, "outputs", self.workers.len());
         let span_json = format!(
@@ -997,6 +1092,8 @@ impl Supervisor {
                     "span_all",
                     if self.assignments.span_all { "true" } else { "false" }.to_string(),
                 ),
+                ("sound_owner", sound_owner_json),
+                ("audio_owner", audio_owner_json),
             ],
         )
     }
@@ -1283,6 +1380,29 @@ impl Supervisor {
                     false,
                 )
             }
+            Cmd::SoundOwner { owner } => {
+                let trimmed = owner.trim();
+                self.sound_owner = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("primary") {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                };
+                self.sync_audio_owner();
+                let cfg = self.sound_owner.clone().unwrap_or_else(|| "primary".into());
+                let eff = self.audio_owner.clone().unwrap_or_default();
+                (
+                    format!(
+                        "{{\"ok\":true,\"sound_owner\":\"{}\",\"audio_owner\":\"{}\"}}",
+                        serve::jesc(&cfg),
+                        serve::jesc(&eff)
+                    ),
+                    false,
+                )
+            }
+            Cmd::OutputAudio { .. } => (
+                r#"{"ok":false,"error":"output_audio 是 supervisor 下发给 worker 的内部命令"}"#.to_string(),
+                false,
+            ),
             Cmd::Unknown(c) if c == "unassign" => {
                 let target = serve::parse_target(&raw_line);
                 let connected = self.connected_names();
@@ -1531,6 +1651,39 @@ mod tests {
             primary_switch_respawn(Some("HDMI-A-1"), Some("HDMI-A-1"), &run(&["HDMI-A-1"])),
             vec!["HDMI-A-1".to_string()]
         );
+    }
+
+    #[test]
+    fn audio_owner_resolves_specified_screen_and_falls_back_to_primary() {
+        let outs: Vec<String> = ["HDMI-A-1", "DP-1", "VGA-1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        // 默认/primary → 主屏
+        assert_eq!(
+            resolve_audio_owner("primary", Some("HDMI-A-1"), &outs).as_deref(),
+            Some("HDMI-A-1")
+        );
+        assert_eq!(
+            resolve_audio_owner("", Some("HDMI-A-1"), &outs).as_deref(),
+            Some("HDMI-A-1")
+        );
+        // 指定的副屏在线 → 副屏；主屏保持静音
+        assert_eq!(
+            resolve_audio_owner("DP-1", Some("HDMI-A-1"), &outs).as_deref(),
+            Some("DP-1")
+        );
+        // 指定的屏幕断开 → 回退主屏
+        assert_eq!(
+            resolve_audio_owner("DP-2", Some("HDMI-A-1"), &outs).as_deref(),
+            Some("HDMI-A-1")
+        );
+        // 主屏也没了 → 第一块已连接输出
+        assert_eq!(
+            resolve_audio_owner("DP-2", Some("HDMI-A-9"), &outs).as_deref(),
+            Some("HDMI-A-1")
+        );
+        assert_eq!(resolve_audio_owner("DP-1", None, &[]), None);
     }
 
     #[test]

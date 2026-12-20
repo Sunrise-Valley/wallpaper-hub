@@ -2,10 +2,13 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
-## 进行中 / 待发布
+## 已完成（包含在 v1.1.11）
 
-- **Smart Scenes 日出日落与深浅色条件**：已实现并经单测（太阳时间计算、昼夜/浅色深色匹配、旧 automation.json 兼容）；自动化页新增经纬度设置与今日日出/日落显示，环境条件按钮循环选择。系统深浅色经 XDG Portal 读取（宿主验证 Some(Dark)）。待随下一版本打包发布。
-- **兼容性文档与 Ubuntu 26.04 验证**：已更新 `docs/COMPATIBILITY.md` 中 26.04 仍需单独打包的过期说明；2026-12-20 用清华镜像的 Ubuntu 26.04 rootfs（bwrap）安装 1.1.10 通用包验证通过：`wallpaper-hub 1.1.10`、`we-native --version`、`wallpaper-hub --version`、`PATH=/nonexistent /usr/lib/wallpaper-hub/ffmpeg -version`、desktop/metainfo 文件均正常。未在真实 Kubuntu 26.04 Plasma 会话测试。
+- **Smart Scenes 日出日落与深浅色条件**：自动化页新增经纬度设置（离线 NOAA 简化公式计算今日日出/日落，极昼/极夜单独处理）与「日出日落」「深浅色」条件；深浅色经 XDG Desktop Portal `org.freedesktop.appearance color-scheme` 读取（5 秒缓存）；旧 `automation.json` 兼容；测试覆盖太阳时间、条件匹配、旧配置与宿主 Portal 读取。
+- **壁纸声音输出归属**：默认跟随主屏单路；设置 → 音频可选指定任意已连接屏幕出声（其它屏静音，仍单路），指定屏断开回退主屏、重连恢复；supervisor 运行时 `output_audio` 切换（不重启 worker）；`sound_owner` / `audio_owner` 状态回报；mock-wl 双屏集成测试通过。
+- **兼容性文档与 Ubuntu 26.04 验证**：已更新 `docs/COMPATIBILITY.md` 中 26.04 仍需单独打包的过期说明；2026-12-20 用清华镜像的 Ubuntu 26.04 rootfs（bwrap）安装 1.1.10 通用包验证通过（版本 / 私有 FFmpeg / desktop / metainfo）；未在真实 Kubuntu 26.04 Plasma 会话测试。
+- **测试**：`we-native` 128 passed；`wallpaper-hub` 250 passed / 7 ignored（另 `manual_portal_theme_e2e` 真 Portal 通过）。
+- **发布准备（2026-12-20）**：版本号升至 `1.1.11`；已在 Ubuntu 24.04 沙箱构建通用 deb `wallpaper-hub_1.1.11_amd64.deb`（`ac741a2f…`，glibc ≥ 2.39，AppStream 校验通过）。已构建通用 RPM `wallpaper-hub-1.1.11-1.x86_64.rpm`（`145020bb…`）。
 
 ## 已完成（包含在 v1.1.10）
 

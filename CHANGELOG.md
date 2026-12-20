@@ -4,7 +4,9 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.1.11] - 2026-12-20
+
+功能版本：Smart Scenes 新增日出日落与系统深浅色条件；多屏壁纸声音可指定输出屏幕（默认仍主屏单路）。
 
 ### Added — Smart Scenes 日出日落与深浅色条件
 
@@ -13,6 +15,12 @@
   * **日出日落**：任意 / 白天（日出到日落）/ 夜晚（日落到次日日出）；未设置有效经纬度时该条件不会命中。
   * **深浅色**：任意 / 浅色 / 深色；通过 XDG Desktop Portal `org.freedesktop.appearance color-scheme` 读取（每 5 秒刷新一次缓存），没有 Portal 的环境下不命中。
 * 旧版 `automation.json` 自动兼容（新增字段有默认值，不丢失原规则）；新增太阳时间（赤道/北京/极昼极夜）、昼夜/深浅色匹配、旧配置兼容测试；新增忽略的真实 Portal 读取测试 `manual_portal_theme_e2e`。
+
+### Added — 壁纸声音输出屏幕选择
+
+* 设置 → 音频新增「壁纸声音输出」卡片：默认「跟随主屏（默认）」，也可指定任意已连接输出作为壁纸声音归属屏；其它屏幕（含主屏）静音，始终只保留一路壁纸音轨。指定屏断开时自动回退主屏，重新连接后自动恢复；界面显示当前实际出声屏幕。
+* 多屏 supervisor 新增 `sound_owner` 控制命令与运行时 `output_audio` 切换（不重启 worker、不打断画面），状态回报 `sound_owner` / `audio_owner`；配置持久化在 `Config.sound_owner`。worker 新增 `output_audio` 状态字段；场景配乐按需挂载/停止，并修正 `sound=off` 时新场景初次挂载仍可能出声的问题。
+* 注：当前实际播放音轨的是场景的 `sound` 对象；视频壁纸音轨尚未实现。
 
 ## [1.1.10] - 2026-12-20
 
@@ -1063,6 +1071,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[1.1.11]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.10...v1.1.11
 [1.1.10]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.9...v1.1.10
 [1.1.9]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.8...v1.1.9
 [1.1.8]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.7...v1.1.8

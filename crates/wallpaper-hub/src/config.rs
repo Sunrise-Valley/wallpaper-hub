@@ -101,6 +101,9 @@ pub struct Config {
     /// 低速模式帧率上限与部分遮挡面积阈值（%）
     pub sleep_low_fps: u64,
     pub sleep_partial_percent: u64,
+    /// 壁纸音轨由哪块屏幕负责出声：空 / `"primary"` = 跟随主屏（默认）；
+    /// 其它字符串 = 指定输出名（仍保持单路，指定屏断开时回退主屏）。
+    pub sound_owner: String,
 }
 
 /// 手写 `Default`（**不能**再 derive）：`show_promo` 的默认值要是 `true`
@@ -135,7 +138,19 @@ impl Default for Config {
             sleep_lock: "pause".into(),
             sleep_low_fps: 5,
             sleep_partial_percent: 30,
+            sound_owner: String::new(),
         }
+    }
+}
+
+/// 把「壁纸声音输出屏幕」配置归一成发给内核的值：空 / `primary` ⇒ `"primary"`，
+/// 其余（输出连接器名）原样保留。
+pub fn normalize_sound_owner(value: &str) -> String {
+    let v = value.trim();
+    if v.is_empty() || v.eq_ignore_ascii_case("primary") {
+        "primary".to_string()
+    } else {
+        v.to_string()
     }
 }
 

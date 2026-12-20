@@ -226,7 +226,8 @@ independently per output. The supervisor discovers outputs (`status.output_list`
 `--list-outputs`), handles hot-plug, persists `screen_assignments.json`
 (`default` + per-screen overrides; old `last-applied` migrates to `default`) and proxies
 the control plane with optional `output` / `outputs` targeting. Workers die with the
-supervisor (`PR_SET_PDEATHSIG`); only the primary worker plays scene audio.
+supervisor (`PR_SET_PDEATHSIG`); scene audio is single-route: the primary worker by
+default, or an output selected via `sound_owner` (supervisor toggles worker `output_audio`).
 
 Surfaces are created lazily: before the first `apply` the kernel holds no background
 surface at all, so it cannot fight another wallpaper daemon for the layer.

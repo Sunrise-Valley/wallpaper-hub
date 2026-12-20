@@ -34,7 +34,7 @@
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub 主界面：已安装壁纸、右侧详情与属性面板">
 </p>
 
-**版本：** 1.1.10 ·
+**版本：** 1.1.11 ·
 [官网](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -76,12 +76,12 @@ GNOME 不实现 `wlr-layer-shell`；Ubuntu 26.04 还是 Wayland-only，已经没
 
 | 系统 | 包 | 说明 |
 |---|---|---|
-| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.10_amd64.deb` | apt 系通用包；不依赖系统 ffmpeg/libav |
-| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.10-1.x86_64.rpm` | dnf/zypper 系通用包；同样内置 FFmpeg |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.11_amd64.deb` | apt 系通用包；不依赖系统 ffmpeg/libav |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.11-1.x86_64.rpm` | dnf/zypper 系通用包；同样内置 FFmpeg |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.10_amd64.deb
-# 或者：sudo dnf install ./wallpaper-hub-1.1.10-1.x86_64.rpm
+sudo apt install ./wallpaper-hub_1.1.11_amd64.deb
+# 或者：sudo dnf install ./wallpaper-hub-1.1.11-1.x86_64.rpm
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
@@ -142,7 +142,8 @@ systemctl --user enable --now wallpaper-hub.service
 - 多显示器：支持「复制到所有屏幕」默认行为、逐屏独立壁纸（`status.screens` /
   控制面 `outputs` 目标）与跨屏拼接（设置页「显示器」→ 跨屏拼接，或
   `we-ctl span --outputs A,B`），每块输出独立渲染、独立配速和遮挡休眠；
-  逐屏独立属性覆盖尚未实现；场景/视频声音只由主屏输出播放。
+  逐屏独立属性覆盖尚未实现；场景配乐默认由主屏单路播放，可在「设置 → 音频」指定另一块屏幕负责出声
+  （仍保持单路，指定屏断开时回退主屏）；视频壁纸目前不播放音轨。
 - 部分场景会引用引擎内置 shader / model：官方内置资产**不随本项目或安装包分发**。
   需要本机已通过 Steam 安装 Wallpaper Engine（app 431960）；渲染器会自动扫描原生
   Steam、Flatpak Steam、Snap Steam 以及 `libraryfolders.vdf` 中的额外库，查找

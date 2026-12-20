@@ -595,6 +595,8 @@ pub enum Message {
     SpanOff,
     /// **音频分析跟哪一路输出**：`"default"` = 跟随系统默认，其余 = sink 名（内核按名字解析）。
     AudioSinkSet(String),
+    /// **壁纸声音输出屏幕**：`"primary"` = 跟随主屏（默认），否则是输出连接器名。
+    SoundOwnerSet(String),
     /// 音频分析：重新枚举可用输出（拿不到列表时那个「重新枚举」按钮）
     AudioSinksRefresh,
     /// 详情面板的「打开目录」：用文件管理器打开选中壁纸的目录
@@ -773,6 +775,7 @@ fn msg_name(m: &Message) -> &'static str {
         Message::PropsReset => "PropsReset",
         Message::ToggleColorPicker(_) => "ToggleColorPicker",
         Message::AudioSinkSet(_) => "AudioSinkSet",
+        Message::SoundOwnerSet(_) => "SoundOwnerSet",
         Message::DragTick => "DragTick",
         Message::RestartKernel => "RestartKernel",
         _ => "其它",
@@ -2044,6 +2047,9 @@ impl cosmic::Application for AppModel {
                         }
                         // 省电策略矩阵也补一次（内核无状态；显式策略会覆盖旧的 sleep 档位）
                         self.push_sleep_policy("启动同步");
+                        // 壁纸声音输出归属也同步一次（默认跟主屏；内核重启后不记得）
+                        let owner = config::normalize_sound_owner(&self.config.sound_owner);
+                        native::request_async(native::cmd_set_sound_owner(&owner));
                         // ★ 2026-10-15：内核里**已经在播**的壁纸是权威 —— 启动同步**绝不**把它换掉。
                         // 这是真实困扰的修法：为装/装修复而重启内核时，桌面壁纸不该被 app
                         // "上次应用"那条换走（实测 X-Ray 测试场景被换成测试场景）。
@@ -2267,6 +2273,31 @@ impl cosmic::Application for AppModel {
                     ));
                 } else {
                     self.error = Some("内核没连上，切不了音频分析输出源".into());
+                }
+            }
+
+            // **壁纸声音输出屏幕**：写 config 持久化，并下发给多屏 supervisor（默认 primary）。
+            Message::SoundOwnerSet(owner) => {
+                let norm = config::normalize_sound_owner(&owner);
+                self.config.sound_owner = if norm == "primary" {
+                    String::new()
+                } else {
+                    norm.clone()
+                };
+                if let Some(ctx) = &self.config_ctx {
+                    if let Err(err) = self.config.write_entry(ctx) {
+                        self.error = Some(format!("写配置失败（壁纸声音输出不会持久化）：{err}"));
+                    }
+                }
+                let label = if norm == "primary" {
+                    "跟随主屏".to_string()
+                } else {
+                    format!("屏幕 {norm}")
+                };
+                if native::request_async(native::cmd_set_sound_owner(&norm)) {
+                    self.native_note = Some(format!("壁纸声音输出 → {label}"));
+                } else {
+                    self.native_note = Some(format!("壁纸声音输出已设为 {label}（保存，等内核连上后生效）"));
                 }
             }
 
@@ -9357,6 +9388,31 @@ fn audio_sink_option(cur: &str, value: &str, label: String) -> Element<'static, 
     )
 }
 
+/// 壁纸声音输出屏幕选项的选中判据：`primary` 在配置为空/primary 时选中，
+/// 其它输出名精确匹配。
+fn sound_owner_option_selected(cur: &str, value: &str) -> bool {
+    let cur = config::normalize_sound_owner(cur);
+    if value == "primary" {
+        cur == "primary"
+    } else {
+        cur == value
+    }
+}
+
+fn sound_owner_option(cur: &str, value: &str, label: String) -> Element<'static, Message> {
+    let class = if sound_owner_option_selected(cur, value) {
+        we_ui::filled_class()
+    } else {
+        we_ui::gray_class()
+    };
+    we_ui::icon_button(
+        label,
+        "audio-volume-high-symbolic",
+        class,
+        Message::SoundOwnerSet(value.to_string()),
+    )
+}
+
 /// 卡片标题最多显示几个字符：桌面版标题条允许两行（40px），按 11px 字号折两行算。
 fn title_chars(card_w: f32) -> usize {
     ((card_w / 7.0) as usize).clamp(10, 28)
@@ -10821,6 +10877,69 @@ impl AppModel {
         ));
         let screens_card = crate::ui::group_box("显示器", screens_col);
 
+        // ── 壁纸声音输出屏幕（默认跟随主屏；可选指定屏幕；始终单路）──────────────
+        let configured_owner = config::normalize_sound_owner(&self.config.sound_owner);
+        let effective_owner = self
+            .native
+            .as_ref()
+            .map(|n| n.audio_owner.clone())
+            .unwrap_or_default();
+        let screen_names: Vec<String> = self
+            .native
+            .as_ref()
+            .map(|n| {
+                n.screens
+                    .iter()
+                    .filter(|s| s.ok && !s.name.is_empty())
+                    .map(|s| s.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut sound_col = widget::column::with_capacity(6).spacing(spacing.space_xs);
+        let mut owner_opts = widget::column::with_capacity(screen_names.len() + 2)
+            .spacing(spacing.space_xxs);
+        owner_opts = owner_opts.push(sound_owner_option(
+            &configured_owner,
+            "primary",
+            "跟随主屏（默认）".to_string(),
+        ));
+        let mut listed = screen_names.clone();
+        if configured_owner != "primary" && !listed.iter().any(|n| n == &configured_owner) {
+            listed.push(configured_owner.clone());
+        }
+        for name in listed {
+            let label = if screen_names.contains(&name) {
+                format!("屏幕：{name}")
+            } else {
+                format!("屏幕：{name}（未连接，暂回退主屏）")
+            };
+            owner_opts = owner_opts.push(sound_owner_option(&configured_owner, &name, label));
+        }
+        sound_col = sound_col.push(param_row("壁纸声音归属", owner_opts.into()));
+        let effective_line = if effective_owner.is_empty() {
+            "当前实际出声：暂无（内核未连上或没有已连接屏幕）".to_string()
+        } else if configured_owner != "primary" && configured_owner != effective_owner {
+            format!(
+                "当前实际出声：{effective_owner}（指定的 {configured_owner} 未连接，已回退）"
+            )
+        } else {
+            format!("当前实际出声：{effective_owner}")
+        };
+        sound_col = sound_col.push(we_ui::label(effective_line, 11.0, we_ui::ink_dim()));
+        if screen_names.is_empty() {
+            sound_col = sound_col.push(we_ui::label(
+                "没有已连接的屏幕信息（内核未连上或旧版内核）。",
+                11.0,
+                we_ui::ink_dim(),
+            ));
+        }
+        sound_col = sound_col.push(we_ui::label(
+            "默认由主屏壁纸出声；也可以指定另一块已连接的屏幕，其它屏幕（含主屏）静音，始终只保留一路壁纸声音。指定屏断开时自动回退主屏。与下面的「分析输出源」互不影响。",
+            11.0,
+            we_ui::ink_dim(),
+        ));
+        let sound_owner_card = crate::ui::group_box("壁纸声音输出", sound_col);
+
         let active: Element<_> = match self.settings_tab {
             1 => widget::column::with_capacity(3)
                 .push(screens_card)
@@ -10828,7 +10947,11 @@ impl AppModel {
                 .push(dl_card)
                 .spacing(8.0)
                 .into(),
-            2 => audio_card,
+            2 => widget::column::with_capacity(2)
+                .push(sound_owner_card)
+                .push(audio_card)
+                .spacing(8.0)
+                .into(),
             3 => pointer_card,
             4 => self.view_power_settings(),
             _ => perf_card,
@@ -10922,6 +11045,24 @@ mod audio_sink_tests {
     }
 
     /// 界面显示的"当前生效"文案来自内核 `status.audio_sink`；老内核没这个字段时按默认算。
+    #[test]
+    fn sound_owner_option_selection_and_command() {
+        assert!(sound_owner_option_selected("", "primary"));
+        assert!(sound_owner_option_selected("primary", "primary"));
+        assert!(sound_owner_option_selected(" PRIMARY ", "primary"));
+        assert!(!sound_owner_option_selected("DP-1", "primary"));
+        assert!(sound_owner_option_selected("DP-1", "DP-1"));
+        assert!(!sound_owner_option_selected("DP-1", "DP-2"));
+        assert_eq!(
+            native::cmd_set_sound_owner("primary"),
+            r#"{"cmd":"sound_owner","owner":"primary"}"#
+        );
+        assert_eq!(
+            native::cmd_set_sound_owner("DP-1"),
+            r#"{"cmd":"sound_owner","owner":"DP-1"}"#
+        );
+    }
+
     #[test]
     fn current_effective_sink_label() {
         assert_eq!(native::sink_label(""), "默认（跟随系统）");

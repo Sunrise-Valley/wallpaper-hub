@@ -42,7 +42,7 @@ WebView.**
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub main window: installed wallpapers with details and properties">
 </p>
 
-**Version:** 1.1.10 ·
+**Version:** 1.1.11 ·
 [Website](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -85,12 +85,12 @@ glibc ≥ 2.39), from [Releases](https://github.com/Sunrise-Valley/wallpaper-hub
 
 | System | Package | Notes |
 |---|---|---|
-| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.10_amd64.deb` | apt-family universal package; no system ffmpeg/libav required |
-| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.10-1.x86_64.rpm` | dnf/zypper-family universal package; same bundled FFmpeg |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.11_amd64.deb` | apt-family universal package; no system ffmpeg/libav required |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.11-1.x86_64.rpm` | dnf/zypper-family universal package; same bundled FFmpeg |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.10_amd64.deb
-# or: sudo dnf install ./wallpaper-hub-1.1.10-1.x86_64.rpm
+sudo apt install ./wallpaper-hub_1.1.11_amd64.deb
+# or: sudo dnf install ./wallpaper-hub-1.1.11-1.x86_64.rpm
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service
 ```
@@ -160,7 +160,9 @@ or run `packaging/build-deb.sh` / `packaging/build-rpm.sh`.
   wallpaper (`status.screens` / control-plane `outputs` targets). Each output renders,
   paces and sleep-gates independently; spanning a single wallpaper across outputs is
   available from Settings → Displays or `we-ctl span`; per-screen property overrides are
-  not implemented yet, and scene/video audio plays from the primary output only.
+  not implemented yet; scene soundtracks play from the primary output only by default,
+  with a Settings → Audio option to assign another output as the single audio owner
+  (falling back to primary if it disconnects); video wallpaper audio is not played yet.
 - Some scenes reference built-in shaders/models. Official Wallpaper Engine built-in
   assets are **not bundled** in this repository or its packages: they are read at
   runtime from a locally installed Wallpaper Engine (Steam app 431960). The renderer

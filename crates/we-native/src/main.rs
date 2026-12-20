@@ -622,6 +622,10 @@ mod serve {
             target: Target,
             geometry: Option<SpanView>,
         },
+        /// 壁纸音轨由哪块输出负责（supervisor 解析；`"primary"` = 跟随主屏）。
+        SoundOwner { owner: String },
+        /// supervisor 运行时通知 worker：当前输出是否负责播放壁纸音轨。
+        OutputAudio { on: bool },
         Unknown(String),
     }
 
@@ -825,6 +829,12 @@ mod serve {
                     geometry,
                 }
             }
+            Some("sound_owner") => Cmd::SoundOwner {
+                owner: field(line, "owner").unwrap_or_else(|| "primary".to_string()),
+            },
+            Some("output_audio") => Cmd::OutputAudio {
+                on: bool_field(line, "on"),
+            },
             other => Cmd::Unknown(other.unwrap_or("").to_string()),
         }
     }
@@ -2687,6 +2697,8 @@ struct Wall {
     /// 多屏 worker 模式：只给这块输出建层壳表面（None = 全部输出）
     target_output: Option<String>,
     /// 多屏 worker 模式：是否允许播放场景声音（只有主屏 worker 打开）
+    /// 当前输出是否负责播放壁纸音轨（主屏默认开；可用 `sound_owner` 指定其它屏，
+    /// 运行时由 supervisor 通过 `output_audio` 命令切换，不必重启 worker）。
     audio_allowed: bool,
     surfaces: Vec<OutputSurface>,
     /// 换源时被换下来的旧层壳表面：**先不销毁**，让合成器继续显示旧壁纸最后一帧，
@@ -3515,6 +3527,54 @@ impl Wall {
         }
     }
 
+    /// 为当前场景挂上 sound 对象的播放器（已挂同一目录则不重复）。
+    fn prepare_scene_audio(&mut self, dir: &str) {
+        if !self.audio_allowed || self.audio_for.as_deref() == Some(dir) {
+            return;
+        }
+        self.audio = None;
+        self.audio_for = None;
+        match audio::Player::prepare(std::path::Path::new(dir), &audio::default_cache_dir()) {
+            Ok(Some(p)) => {
+                let n = p.track_count();
+                self.audio = Some(p);
+                self.audio_for = Some(dir.to_string());
+                println!("[音频] 已挂上 {n} 个 sound 对象");
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("[音频] 这个场景没读成：{e}"),
+        }
+        let want = self.is_active() && self.sound_on;
+        let vol = self.scene_volume;
+        if let Some(a) = self.audio.as_mut() {
+            a.set_playing(want);
+            if let Err(e) = a.set_volume(vol) {
+                println!("[音频] 场景音频 {vol}% 没落地：{e}");
+            }
+        }
+    }
+
+    /// 运行时切换当前输出是否负责播放壁纸音轨。
+    fn set_output_audio(&mut self, on: bool) {
+        if self.audio_allowed == on {
+            return;
+        }
+        self.audio_allowed = on;
+        if !on {
+            if self.audio.is_some() {
+                println!("[音频] 当前输出不再负责壁纸声音 ⇒ 停止播放");
+            }
+            self.audio = None;
+            self.audio_for = None;
+            return;
+        }
+        println!("[音频] 当前输出开始负责播放壁纸声音");
+        if let Some(dir) = self.scene_path.clone() {
+            self.prepare_scene_audio(&dir);
+        }
+        self.sync_decoder();
+    }
+
     /// 把解码器的 SIGSTOP/SIGCONT 状态同步到"睡眠 ∪ 用户暂停"
     fn sync_decoder(&mut self) {
         let want_pause = !self.is_active();
@@ -4047,8 +4107,9 @@ impl Wall {
                 None => String::new(),
             };
             out = format!(
-                "{body},\"output_list\":{}{geom_fields}}}",
-                self.output_list_json()
+                "{body},\"output_list\":{}{geom_fields},\"output_audio\":{}}}",
+                self.output_list_json(),
+                self.audio_allowed
             );
         }
         out
@@ -4701,6 +4762,21 @@ impl Wall {
                 };
                 (reply, false)
             }
+            serve::Cmd::OutputAudio { on } => {
+                self.set_output_audio(on);
+                (
+                    format!(
+                        "{{\"ok\":true,\"output_audio\":{},\"audio_tracks\":{}}}",
+                        self.audio_allowed,
+                        self.audio.as_ref().map(|a| a.track_count()).unwrap_or(0)
+                    ),
+                    false,
+                )
+            }
+            serve::Cmd::SoundOwner { .. } => (
+                r#"{"ok":false,"error":"sound_owner 由多屏 supervisor 处理"}"#.to_string(),
+                false,
+            ),
             serve::Cmd::Unknown(c) => (
                 format!("{{\"ok\":false,\"error\":\"未知命令 {}\"}}", serve::jesc(&c)),
                 false,
@@ -5946,39 +6022,7 @@ impl Wall {
                     }
                     // 配乐（scene 的 sound 对象）：换场景时重建；同一场景（比如换 scale 重建渲染器）
                     // 就不重来，免得切歌/重播。音轨在 Drop 里收掉，不留孤儿播放器。
-                    let same_scene = self.audio_for.as_deref() == Some(dir.as_str());
-                    if self.audio_allowed && !same_scene {
-                        self.audio = None;
-                        self.audio_for = None;
-                        match audio::Player::prepare(
-                            std::path::Path::new(&dir),
-                            &audio::default_cache_dir(),
-                        ) {
-                            Ok(Some(p)) => {
-                                let n = p.track_count();
-                                self.audio = Some(p);
-                                self.audio_for = Some(dir.clone());
-                                println!("[音频] 已挂上 {n} 个 sound 对象");
-                            }
-                            Ok(None) => {}
-                            Err(e) => eprintln!("[音频] 这个场景没读成：{e}"),
-                        }
-                        // 立刻按当前状态（睡/醒）决定播不播
-                        let want = self.is_active();
-                        let vol = self.scene_volume;
-                        if let Some(a) = self.audio.as_mut() {
-                            a.set_playing(want);
-                            // 新场景的音量按**内核记住的值**来（不是系统 sink 的音量）：
-                            // 换壁纸不该把「场景音频」滑杆的位置丢掉
-                            if let Err(e) = a.set_volume(vol) {
-                                println!("[音频] 场景音频 {vol}% 没落地：{e}");
-                            }
-                        }
-                    } else if !self.audio_allowed {
-                        // 非主屏 worker：不播场景声音（避免多屏各自出声）
-                        self.audio = None;
-                        self.audio_for = None;
-                    }
+                    self.prepare_scene_audio(&dir);
                 }
                 Err(e) => {
                     if display_guard::is_display_lost(&e) {
@@ -8288,6 +8332,31 @@ mod policy_tests {
         assert_eq!(p.partial_percent, 45);
         let serve::Cmd::Lock { locked: true } = serve::parse(r#"{"cmd":"lock","locked":true}"#) else { panic!() };
         let serve::Cmd::Lock { locked: false } = serve::parse(r#"{"cmd":"lock","locked":false}"#) else { panic!() };
+    }
+
+    #[test]
+    fn parse_sound_owner_and_output_audio_commands() {
+        let serve::Cmd::SoundOwner { owner } =
+            serve::parse(r#"{"cmd":"sound_owner","owner":"DP-1"}"#)
+        else {
+            panic!()
+        };
+        assert_eq!(owner, "DP-1");
+        let serve::Cmd::SoundOwner { owner: default_owner } = serve::parse(r#"{"cmd":"sound_owner"}"#)
+        else {
+            panic!()
+        };
+        assert_eq!(default_owner, "primary");
+        let serve::Cmd::OutputAudio { on: true } =
+            serve::parse(r#"{"cmd":"output_audio","on":true}"#)
+        else {
+            panic!()
+        };
+        let serve::Cmd::OutputAudio { on: false } =
+            serve::parse(r#"{"cmd":"output_audio","on":false}"#)
+        else {
+            panic!()
+        };
     }
 
     #[test]
