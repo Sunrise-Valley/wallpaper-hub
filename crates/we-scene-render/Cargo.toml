@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 we-scene = { path = "../we-scene" }
+we-core = { path = "../we-core" }
 khronos-egl = { version = "6.0.0", features = ["dynamic"] }
 glow = "0.16.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

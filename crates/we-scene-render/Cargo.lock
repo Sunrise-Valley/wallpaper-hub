@@ -1285,6 +1285,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "we-core"
+version = "0.2.0"
+
+[[package]]
 name = "we-scene"
 version = "0.2.0"
 dependencies = [
@@ -1304,6 +1308,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "we-core",
  "we-scene",
 ]
 

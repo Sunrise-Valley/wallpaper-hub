@@ -74,9 +74,10 @@ pub struct Config {
     /// **本地壁纸库根目录**（一行一个路径；`~` 会展开）。空表 = 用默认值
     /// `~/Pictures/Wallpapers`（旧 `~/Templates` 存在时作为次级目录）。
     /// 这些目录下每个子目录各算一条壁纸（`<root>/<id>/` 或 `<root>/<任意名>/`）。
-    /// 有效的根目录还会**连同可选的 Steam 工坊目录**一起写进
-    /// `$XDG_DATA_HOME/wallpaper-hub/library_dirs`，常驻内核读那一份 ⇒ 这里改完，
-    /// 内核不用重启也能按 id 找到新位置。环境变量 `WPHUB_LIBRARY_DIRS` 会整体覆盖本项。
+    /// 有效的根目录会**连同可选的 Steam 工坊目录**一起通过控制面 `library` API
+    /// 下发给内核，由内核持久化到 `$XDG_DATA_HOME/wallpaper-hub/library_dirs` 并广播
+    /// 给各屏 worker ⇒ 这里改完，内核不用重启也能按 id 找到新位置。
+    /// 环境变量 `WPHUB_LIBRARY_DIRS` 会整体覆盖本项。
     pub library_dirs: Vec<String>,
     /// **工坊页筛选里"与默认值不同"的那些项**（一行一个 `组键:标签=1|0`，1 = 勾选；
     /// 例：`type:Application=1`、`tags:Anime=0`、`only:approved=1`）。空表 = WE 默认筛选。

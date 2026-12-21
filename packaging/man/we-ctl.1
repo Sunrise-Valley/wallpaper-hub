@@ -1,4 +1,4 @@
-.TH WE-CTL 1 "2026-12-20" "wallpaper-hub 1.1.12" "User Commands"
+.TH WE-CTL 1 "2026-12-21" "wallpaper-hub 1.1.13" "User Commands"
 .SH NAME
 we-ctl \- control the native Wallpaper Hub kernel
 .SH SYNOPSIS
@@ -68,7 +68,7 @@ screen target.
 .TP
 .B \-\-socket \fIpath\fR
 Use another kernel control socket instead of
-.IR $XDG_RUNTIME_DIR/we-native.sock .
+.IR $XDG_RUNTIME_DIR/wallpaper-hub/kernel.sock .
 .TP
 .B \-\-output \fIscreen\fR
 Restrict a targetable command to one output connector name (for example
@@ -90,7 +90,7 @@ may be given.
 .TP
 .B XDG_RUNTIME_DIR
 The default socket is
-.IR $XDG_RUNTIME_DIR/we-native.sock .
+.IR $XDG_RUNTIME_DIR/wallpaper-hub/kernel.sock .
 .SH SEE ALSO
 .BR wallpaper-hub (1),
 .BR we-native (1)

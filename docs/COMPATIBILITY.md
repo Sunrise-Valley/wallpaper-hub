@@ -72,8 +72,7 @@ live wallpaper feature as unsupported.
   `$XDG_DATA_HOME/applications/wallpaper-hub-kernel.desktop` automatically and
   refreshes KService with `kbuildsycoca6`/`kbuildsycoca5` when available, so no manual
   configuration or relogin is needed. KWin denies restricted interfaces to sandboxed
-  clients (for example Flatpak), so KDE occlusion sleep is not available inside a
-  sandbox.
+  clients, so KDE occlusion sleep is not available inside a sandbox.
 - Wallpaper Engine official built-in assets are not bundled. Scenes that reference
   engine shaders/models require Wallpaper Engine to be installed through Steam; the
   renderer auto-detects native Steam (`~/.steam/steam`, `~/.local/share/Steam`,
@@ -88,6 +87,5 @@ live wallpaper feature as unsupported.
   output model still tracks per-output state.
 - The mini properties panel and “activate window” path are most complete on COSMIC.
 - Multi-output, fractional scaling and hot-plug behaviour depend on the compositor.
-
 See [Building](BUILDING.md) for development and [Packaging](PACKAGING.md) for the
 available release targets.

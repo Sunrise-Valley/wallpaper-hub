@@ -103,7 +103,7 @@ THIS SOFTWARE.
 
 ## Rust dependency inventory
 
-Generated from the four `Cargo.lock` files on 2026-12-12: **850 packages** (789 with a license recorded in the local cargo cache, 61 without a local license field, listed below). The list is over-inclusive: it includes platform-specific crates that are not linked on Linux.
+Generated from the six `Cargo.lock` files on 2026-12-12: **850 packages** (789 with a license recorded in the local cargo cache, 61 without a local license field, listed below). The list is over-inclusive: it includes platform-specific crates that are not linked on Linux.
 
 No GPL-only or AGPL-only license was recorded for these packages. Some crates are dual-licensed; Wallpaper Hub relies on the permissive option (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, MPL-2.0, etc.). Full license texts and copyright notices are shipped in each crate's source/upstream repository.
 

@@ -1,6 +1,6 @@
 [package]
 name = "wallpaper-hub"
-version = "1.1.12"
+version = "1.1.13"
 edition = "2024"
 license = "MIT"
 description = "COSMIC desktop front-end for the native Wallpaper Engine scene kernel"
@@ -42,6 +42,8 @@ zbus = "5"
 ureq = "3.4.2"
 # 下载后检查 scene.pkg 里是否真的缺少跨工坊依赖（只读 PKGV 容器，不渲染）。
 we-scene = { path = "../we-scene" }
+we-core = { path = "../we-core" }
+we-protocol = { path = "../we-protocol" }
 
 [dependencies.libcosmic]
 git = "https://github.com/pop-os/libcosmic.git"

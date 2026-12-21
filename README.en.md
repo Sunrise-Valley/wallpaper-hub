@@ -42,7 +42,7 @@ WebView.**
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub main window: installed wallpapers with details and properties">
 </p>
 
-**Version:** 1.1.12 ·
+**Version:** 1.1.13 ·
 [Website](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -85,20 +85,21 @@ glibc ≥ 2.39), from [Releases](https://github.com/Sunrise-Valley/wallpaper-hub
 
 | System | Package | Notes |
 |---|---|---|
-| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.12_amd64.deb` | apt-family universal package; no system ffmpeg/libav required |
-| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.12-1.x86_64.rpm` | dnf/zypper-family universal package; same bundled FFmpeg |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.13_amd64.deb` | apt-family universal package; no system ffmpeg/libav required |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.13-1.x86_64.rpm` | dnf/zypper-family universal package; same bundled FFmpeg |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.12_amd64.deb
-# or: sudo dnf install ./wallpaper-hub-1.1.12-1.x86_64.rpm
+sudo apt install ./wallpaper-hub_1.1.13_amd64.deb
+# or: sudo dnf install ./wallpaper-hub-1.1.13-1.x86_64.rpm
 systemctl --user daemon-reload
-systemctl --user enable --now wallpaper-hub.service
+systemctl --user enable --now wallpaper-native-kernel.service wallpaper-hub.service
 ```
 
 `enable` installs autostart links for both `graphical-session.target` (COSMIC /
-wlroots sessions) and `plasma-workspace.target` (KDE Plasma 5.27 / 6), so the UI and
-kernel start with the session at login (on KDE, make sure the `enable` command above
-has been run).
+wlroots sessions) and `plasma-workspace.target` (KDE Plasma 5.27 / 6). The kernel is an
+independent background service and the UI is only a control-plane client: quitting the
+UI (or enabling just `wallpaper-native-kernel.service`) keeps wallpapers running; stop
+them with `systemctl --user stop wallpaper-native-kernel.service`.
 
 For other distributions (e.g. Arch/Nix) or local changes, see [Building](docs/BUILDING.md),
 or run `packaging/build-deb.sh` / `packaging/build-rpm.sh`.
@@ -113,8 +114,9 @@ or run `packaging/build-deb.sh` / `packaging/build-rpm.sh`.
 - CLI: `we-ctl apply-scene <id|path>`, `pause`, `status` (the source tree ships it
   as `scripts/we-ctl`); target one or more screens with `--output <name>` /
   `--outputs A,B`, and use `we-ctl unassign` to drop per-screen overrides.
-- Closing the main window keeps the app in the tray; the kernel stops only on
-  tray → Quit.
+- Closing the main window keeps the UI in the tray; quitting the UI leaves the
+  independent kernel service running, so the wallpaper stays visible (stop it with
+  `systemctl --user stop wallpaper-native-kernel.service`).
 - Downloads accept scene / video / image only. `application` / `web`, scripts, archives,
   symlinks and executables are rejected before import. The workshop detail panel offers an
   opt-in "Also subscribe on Steam Workshop" checkbox (unchecked by default; downloads never

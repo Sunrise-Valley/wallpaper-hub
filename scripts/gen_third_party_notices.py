@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate THIRD_PARTY_NOTICES.md from the crates' Cargo.lock files.
 
-The inventory is deliberately over-inclusive: it lists every package in the four
+The inventory is deliberately over-inclusive: it lists every package in the crate
 lockfiles, including platform-specific crates that are not linked on Linux. License
 texts live in each crate's source and upstream repository; this file records the
 names, versions and SPDX expressions so a binary distribution can point at them.
@@ -25,6 +25,8 @@ LOCKS = [
     ROOT / "crates/we-native/Cargo.lock",
     ROOT / "crates/we-scene-render/Cargo.lock",
     ROOT / "crates/we-scene/Cargo.lock",
+    ROOT / "crates/we-core/Cargo.lock",
+    ROOT / "crates/we-protocol/Cargo.lock",
 ]
 OUT = ROOT / "THIRD_PARTY_NOTICES.md"
 
@@ -142,7 +144,7 @@ def main() -> None:
     lines.append("## Rust dependency inventory")
     lines.append("")
     lines.append(
-        f"Generated from the four `Cargo.lock` files on {today}: **{total} packages** "
+        f"Generated from the six `Cargo.lock` files on {today}: **{total} packages** "
         f"({known} with a license recorded in the local cargo cache, {len(missing)} "
         "without a local license field, listed below). The list is over-inclusive: it includes "
         "platform-specific crates that are not linked on Linux."

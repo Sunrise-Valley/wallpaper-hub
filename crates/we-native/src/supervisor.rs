@@ -34,6 +34,14 @@ const APPLY_TIMEOUT: Duration = Duration::from_secs(20);
 const AUDIO_BROADCAST_INTERVAL: Duration = Duration::from_millis(33);
 const AUDIO_FEED_TIMEOUT: Duration = Duration::from_millis(100);
 const AUDIO_EXPORT_TIMEOUT: Duration = Duration::from_millis(120);
+/// Push-event cadence for `subscribe` clients (status snapshots).
+const EVENT_INTERVAL: Duration = Duration::from_millis(1000);
+
+/// One `subscribe` client: events are handed to a writer thread so a slow or
+/// stuck client can never block the supervisor loop.
+struct Subscriber {
+    tx: std::sync::mpsc::SyncSender<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Assignment {
@@ -478,6 +486,7 @@ fn session_locked() -> bool {
     let sid = std::env::var("XDG_SESSION_ID").unwrap_or_else(|_| "self".to_string());
     let out = match Command::new("loginctl")
         .args(["show-session", &sid, "-p", "LockedHint", "--value"])
+        .env("LC_ALL", "C")
         .output()
     {
         Ok(o) => o,
@@ -538,6 +547,12 @@ struct Supervisor {
     audio_sink_note: Option<String>,
     /// 最近一次控制面 audio 命令原文：新 worker 拉起时重放，保持开关/来源/静态一致。
     audio_line: Option<String>,
+    /// 最近一次控制面 library 命令原文（规范形式）：新 worker 拉起时、apply 之前重放。
+    library_line: Option<String>,
+    /// 状态事件订阅者与事件序号/上次推送时刻。
+    subscribers: Vec<Subscriber>,
+    event_seq: u64,
+    last_event: Instant,
     /// 上一次广播给 worker 的 spectrum generation（u64::MAX = 下次必须发）。
     last_audio_gen: u64,
     /// 上一次检查/广播频谱的时刻（用于 30 Hz 节拍）。
@@ -594,21 +609,26 @@ fn runtime_dir() -> PathBuf {
 impl Supervisor {
     fn new() -> Self {
         let path = assignments_path();
-        let mut assignments = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| parse_assignments(&s))
-            .unwrap_or_default();
-        if assignments.default.is_none() && !path.exists() {
+        let rdir = runtime_dir();
+        let mut sup = Self::new_at(path, rdir);
+        if sup.assignments.default.is_none() && !sup.path.exists() {
             // 旧单屏 last-applied 迁移成 default
             if let Some((kind, path_s)) = crate::read_last_applied() {
-                assignments.default = Some(Assignment {
+                sup.assignments.default = Some(Assignment {
                     kind,
                     path: path_s,
                 });
-                save_assignments(&assignments, &path);
+                save_assignments(&sup.assignments, &sup.path);
             }
         }
-        let rdir = runtime_dir();
+        sup
+    }
+
+    fn new_at(path: PathBuf, rdir: PathBuf) -> Self {
+        let assignments = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| parse_assignments(&s))
+            .unwrap_or_default();
         let _ = std::fs::create_dir_all(&rdir);
         Supervisor {
             assignments,
@@ -628,6 +648,10 @@ impl Supervisor {
             sound_owner: None,
             audio_owner: None,
             last_audio: HashMap::new(),
+            library_line: None,
+            subscribers: Vec::new(),
+            event_seq: 0,
+            last_event: Instant::now(),
             audio_sink: {
                 let dev = std::env::var("WE_AUDIO_DEVICE").unwrap_or_default();
                 let dev = dev.trim().to_string();
@@ -841,6 +865,12 @@ impl Supervisor {
                 STATUS_TIMEOUT,
             );
         }
+        // 新 worker 先拿到内核当前的库根目录，再 apply（按 id 解析路径要用它）。
+        if let Some(line) = self.library_line.clone() {
+            if let Some(w) = self.workers.get(name) {
+                let _ = w.query(&line, STATUS_TIMEOUT);
+            }
+        }
         // 恢复该输出的分配（显式绑定优先，否则跟随 default）
         if let Some(a) = self.assignments.resolve(name) {
             let line = format!(
@@ -1001,7 +1031,7 @@ impl Supervisor {
             return;
         }
         let connected = self.connected_names();
-        let mut targets: Vec<String> = if self.assignments.span_all {
+        let targets: Vec<String> = if self.assignments.span_all {
             connected.clone()
         } else {
             self.assignments
@@ -1058,6 +1088,19 @@ impl Supervisor {
             }
             self.last_span.insert(name, line);
         }
+    }
+
+    /// Push one `status` event to every subscriber when due. Slow subscribers
+    /// whose bounded queue is full are dropped rather than blocking the loop.
+    fn publish_events(&mut self) {
+        if self.subscribers.is_empty() || self.last_event.elapsed() < EVENT_INTERVAL {
+            return;
+        }
+        self.last_event = Instant::now();
+        let data = self.status_json();
+        self.event_seq += 1;
+        let line = we_protocol::event_line("status", self.event_seq, &data);
+        self.subscribers.retain(|s| s.tx.try_send(line.clone()).is_ok());
     }
 
     fn status_json(&mut self) -> String {
@@ -1350,6 +1393,72 @@ impl Supervisor {
         };
         let (reply, quit) = match cmd {
             Cmd::Status => (self.status_json(), false),
+            Cmd::Hello => (
+                we_protocol::hello_reply(env!("CARGO_PKG_VERSION"), we_protocol::KERNEL_CAPABILITIES),
+                false,
+            ),
+            Cmd::Props { scene } => {
+                match crate::runtime_props::read_scene_props(
+                    &crate::runtime_props::data_dir(),
+                    &scene,
+                ) {
+                    Ok(props) => (
+                        format!(
+                            "{{\"ok\":true,\"scene\":\"{}\",\"props\":{}}}",
+                            serve::jesc(&scene),
+                            crate::runtime_props::props_object_json(&props)
+                        ),
+                        false,
+                    ),
+                    Err(e) => (
+                        format!("{{\"ok\":false,\"error\":\"{}\"}}", serve::jesc(&e)),
+                        false,
+                    ),
+                }
+            }
+            Cmd::Subscribe { events } => {
+                if let Some(bad) = events.iter().find(|e| e.as_str() != "status") {
+                    let msg = format!("不支持的事件 {bad}");
+                    (
+                        format!("{{\"ok\":false,\"error\":\"{}\"}}", serve::jesc(&msg)),
+                        false,
+                    )
+                } else {
+                    let ack = format!(
+                        "{{\"ok\":true,\"protocol\":{},\"events\":[\"status\"],\"interval_ms\":{}}}",
+                        we_protocol::PROTOCOL_VERSION,
+                        EVENT_INTERVAL.as_millis()
+                    );
+                    if writeln!(conn, "{ack}").is_ok() && conn.flush().is_ok() {
+                        let data = self.status_json();
+                        self.event_seq += 1;
+                        let line = we_protocol::event_line("status", self.event_seq, &data);
+                        if writeln!(conn, "{line}").is_ok() && conn.flush().is_ok() {
+                            let (tx, rx) = std::sync::mpsc::sync_channel::<String>(8);
+                            let spawned = std::thread::Builder::new()
+                                .name("event-writer".into())
+                                .spawn(move || {
+                                    let mut conn = conn;
+                                    while let Ok(line) = rx.recv() {
+                                        if writeln!(conn, "{line}")
+                                            .and_then(|_| conn.flush())
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                });
+                            if spawned.is_ok() {
+                                // The initial event was just written synchronously;
+                                // schedule the next periodic push one interval later.
+                                self.last_event = Instant::now();
+                                self.subscribers.push(Subscriber { tx });
+                            }
+                        }
+                    }
+                    return false;
+                }
+            }
             Cmd::Apply { kind, path } => {
                 let target = serve::parse_target(&raw_line);
                 let connected = self.connected_names();
@@ -1602,6 +1711,36 @@ impl Supervisor {
                 self.broadcast_simple(&raw_line, "lock");
                 (format!("{{\"ok\":true,\"locked\":{locked}}}"), false)
             }
+            Cmd::Library { roots } => {
+                let paths = crate::library::normalize_roots(&roots);
+                match crate::library::write_state_to(&crate::library::state_file(), &paths) {
+                    Ok(()) => {
+                        crate::library::set_runtime_roots(paths.clone());
+                        let line = crate::library::command_line(&paths);
+                        self.library_line = Some(line.clone());
+                        self.broadcast_simple(&line, "library");
+                        println!("[库目录] 控制面下发 {} 个根目录：{:?}", paths.len(), paths);
+                        (
+                            format!(
+                                "{{\"ok\":true,\"roots\":{}}}",
+                                crate::library::roots_json(&paths)
+                            ),
+                            false,
+                        )
+                    }
+                    Err(e) => {
+                        let msg = format!(
+                            "写不进 {}（{e}）",
+                            crate::library::state_file().display()
+                        );
+                        eprintln!("[库目录] {msg}");
+                        (
+                            format!("{{\"ok\":false,\"error\":\"{}\"}}", serve::jesc(&msg)),
+                            false,
+                        )
+                    }
+                }
+            }
             Cmd::Span { clear, target, geometry: _ } => {
                 if clear {
                     self.assignments.span.clear();
@@ -1817,6 +1956,24 @@ fn replace_num_field(json: &str, key: &str, val: usize) -> String {
 
 pub fn run(socket_path: &str) -> i32 {
     let mut sup = Supervisor::new();
+    if let Some(parent) = Path::new(socket_path).parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                eprintln!("[控制面] 建不了 socket 目录 {}：{e}", parent.display());
+                return 1;
+            }
+        }
+        // Only tighten permissions on our own runtime directory (never on an
+        // arbitrary path passed in tests/dev); keep the control socket private.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let expected = crate::paths::kernel_socket_path();
+            if !parent.as_os_str().is_empty() && Some(parent) == expected.parent() {
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+    }
     let mut server = match serve::Server::start(socket_path) {
         Ok(s) => s,
         Err(e) => {
@@ -1860,6 +2017,7 @@ pub fn run(socket_path: &str) -> i32 {
             sup.tick();
         }
         sup.audio_broadcast_tick();
+        sup.publish_events();
     }
 }
 
@@ -2068,5 +2226,57 @@ mod tests {
         );
         assert!(serve::bool_field(&injected, "ok"));
         assert!(injected.contains("\"screens\":[{\"name\":\"DP-1\"}]"));
+    }
+    #[test]
+    fn subscribe_replies_ack_then_pushes_status_events() {
+        let d = tmpdir("subscribe");
+        let mut sup = Supervisor::new_at(d.join("assignments.json"), d.join("workers"));
+        let (server, client) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let quit = sup.handle_cmd(
+            Cmd::Subscribe {
+                events: vec!["status".into()],
+            },
+            r#"{"cmd":"subscribe","events":["status"]}"#,
+            server,
+        );
+        assert!(!quit, "subscribe 不应触发退出");
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let mut ack = String::new();
+        reader.read_line(&mut ack).unwrap();
+        assert!(serve::bool_field(&ack, "ok"), "首行应是 ok ack：{ack}");
+        assert!(ack.contains("\"interval_ms\":1000"), "{ack}");
+        let mut ev = String::new();
+        reader.read_line(&mut ev).unwrap();
+        let (event, seq) = we_protocol::parse_event_header(&ev).expect("第二行应是事件信封");
+        assert_eq!(event, "status");
+        assert_eq!(seq, 1);
+        let data = we_protocol::event_data(&ev).expect("事件应带 data");
+        assert!(serve::bool_field(&data, "ok"), "data 应是 status JSON：{data}");
+        assert_eq!(sup.subscribers.len(), 1);
+
+        sup.last_event = Instant::now() - EVENT_INTERVAL;
+        sup.publish_events();
+        let mut ev2 = String::new();
+        reader.read_line(&mut ev2).unwrap();
+        let (event2, seq2) = we_protocol::parse_event_header(&ev2).expect("周期事件");
+        assert_eq!(event2, "status");
+        assert_eq!(seq2, 2);
+
+        // 不支持的事件要如实拒绝
+        let (s2, c2) = UnixStream::pair().unwrap();
+        sup.handle_cmd(
+            Cmd::Subscribe {
+                events: vec!["bogus".into()],
+            },
+            "",
+            s2,
+        );
+        let mut bad = String::new();
+        BufReader::new(c2).read_line(&mut bad).unwrap();
+        assert!(!serve::bool_field(&bad, "ok"), "未知事件应拒绝：{bad}");
+        let _ = std::fs::remove_dir_all(d);
     }
 }

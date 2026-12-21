@@ -1,9 +1,9 @@
 [Unit]
 Description=Wallpaper Hub native wallpaper kernel (layer-shell)
 Documentation=https://github.com/Sunrise-Valley/wallpaper-hub
-# Lifecycle is owned by the UI: wallpaper-hub starts this unit on launch and stops
-# it on exit (tray → Quit). It is deliberately NOT enabled at login, so closing the
-# UI also ends the background renderer (desktop-style).
+# Independent backend service (pure-client UI architecture): this unit starts with
+# the graphical session and keeps running when wallpaper-hub exits. The UI only
+# connects to the control socket; it does not stop this service on quit.
 PartOf=graphical-session.target
 # Same ordering rule as wallpaper-hub.service: Plasma's workspace target runs
 # Before=graphical-session.target, so an After=graphical-session.target here
@@ -20,8 +20,9 @@ Type=simple
 # libraryfolders.vdf libraries and Flatpak/Snap Steam); WE_ASSETS_DIR is honored
 # only if it points to an existing directory. The file may be absent.
 EnvironmentFile=-%h/.config/wallpaper-hub/kernel.env
-# %t is the runtime dir ($XDG_RUNTIME_DIR); the socket is how the UI finds the kernel.
-ExecStart=/usr/bin/we-native --serve %t/we-native.sock
+# %t is the runtime dir ($XDG_RUNTIME_DIR); the socket lives in its own directory
+# with private permissions.
+ExecStart=/usr/bin/we-native --serve %t/wallpaper-hub/kernel.sock
 Restart=on-failure
 RestartSec=2
 # Exit code 2 = the compositor has no zwlr_layer_shell_v1 (e.g. GNOME/Mutter).
@@ -32,3 +33,6 @@ RestartPreventExitStatus=2
 KillMode=mixed
 TimeoutStopSec=5
 Slice=session.slice
+
+[Install]
+WantedBy=graphical-session.target plasma-workspace.target

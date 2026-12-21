@@ -4,6 +4,31 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.13] - 2026-12-21
+
+### Changed — 模块拆分第一步：共享 we-core / we-protocol
+
+* 新增零外部依赖的共享 crate `we-core`：统一 XDG 路径、`WPHUB_DATA_DIR`、默认/旧版壁纸库根目录、`WPHUB_LIBRARY_DIRS`/状态文件解析、Steam 根目录与 `libraryfolders.vdf` 解析、Wallpaper Engine 内置资产探测；Hub 与内核原来的重复实现改为 re-export，Steam 资产发现与库根规则现在只有一份。
+* 新增 `we-protocol`：协议版本常量 `PROTOCOL_VERSION = 1`、`hello` 握手（`{"cmd":"hello"}` → `ok/service/protocol/version/capabilities`）、JSON 转义/字段取值辅助函数以及事件信封格式；内核 worker 与 supervisor 都处理 `hello`（旧内核收到会正常回未知命令，保持兼容），Hub 侧与内核侧共用同一套 `raw_value`/`json_escape`/`num_field`/`bool_field`/`f32_field` 语义。
+* `we-scene-render` / `we-native` / `wallpaper-hub` 通过路径依赖使用这两个共享 crate；现有 Cargo.lock 更新（无新增第三方依赖）。测试从 Hub/内核/渲染器重复副本迁到 `we-core`（23 passed）与 `we-protocol`（7 passed），其余测试保持通过。
+
+### Changed — 模块拆分第二步：运行时状态所有权收归内核
+
+* 本地壁纸库根目录新增控制面命令 `{"cmd":"library","roots":[...]}`：界面不再直接写 `$XDG_DATA_HOME/wallpaper-hub/library_dirs`，改为下发 API；supervisor 负责规范化根目录、原子持久化 `library_dirs`、设置运行时根目录并广播给所有 worker，新拉起的 worker 在 `apply` 前自动重放当前根目录；持久化失败会如实回执错误且不改变运行时状态。
+* 逐场景属性覆盖快照改由内核所有：`set-prop` 生效后内核把当前场景的完整覆盖表写入 `kernel_scene_props.json`（`flock` 串行化 + 临时文件原子 rename，多屏 worker 并发安全）；内核启动/每次成功 `apply` 场景时只从该快照恢复，不再把 UI 的 `prop_overrides.json` 当运行时状态。旧 `prop_overrides.json` 仅在 `kernel_scene_props.json` 尚不存在时迁移一次（保留旧类型值转字符串口径），损坏的内核快照不会被覆盖。
+* 移除内核里已废弃的逐场景 fps 恢复/决策旧代码（fps 只走控制面 `set`）；`WE_RESTORE_APP_STATE=0` 仍可关闭属性快照恢复；`hello` capabilities 增加 `library` / `scene-props`。架构文档同步更新状态归属与磁盘文件表。
+
+### Changed — 模块拆分第三步：Hub 变成纯客户端与状态事件协议
+
+* 内核服务改为独立后台服务：`wallpaper-native-kernel.service` 随图形会话自启（`WantedBy=graphical-session.target plasma-workspace.target`），控制 socket 移至 `$XDG_RUNTIME_DIR/wallpaper-hub/kernel.sock`（旧 `$XDG_RUNTIME_DIR/we-native.sock` 客户端自动兼容回退）；Hub 不再在退出时停止内核——托盘退出/信号只收尾界面自身（`kernel::shutdown` 幂等且只记日志），壁纸继续显示；宿主上 socket 未就绪时仍可由界面请求 `systemctl --user start`，重启内核按钮走 `systemctl --user restart`。
+* 控制面新增状态查询与事件流：`{"cmd":"props","scene":"<id>"}` 只读返回内核自有的逐场景属性快照；`{"cmd":"subscribe","events":["status"]}` 由 supervisor 回执后在独立写线程上推送版本化事件信封（`event_line`/`parse_event_header`/`event_data`，约 1 Hz），慢客户端不会阻塞主循环；Hub 订阅 `status` 事件并通过同一 `NativeStatus` 路径刷新界面，不支持 `subscribe` 的旧内核继续用 3 秒轮询兜底。`hello` capabilities 增加 `events`；`we-ctl` 增加 `props <scene-id>` 并适配新 socket 路径。
+* 新增 `we-core::paths::{kernel_socket_path, legacy_kernel_socket_path}` 与事件/订阅相关单测；文档、man page 与 systemd unit 同步更新。经评估不再进行 Flatpak 沙箱打包（Flathub 要求应用自包含，而 COSMIC 对沙箱客户端隐藏 layer-shell，宿主内核 + 沙箱 UI 无法满足提交要求）。
+
+### Fixed — 本地全功能测试发现的问题
+
+* 内核重启后 Hub 未重新下发界面设置：事件订阅流断开/连接失败时向 UI 发送合成断开状态（`ok:false`），使 `perf_synced` 复位；重连后重新执行启动同步（fps / 省电策略 / 色彩 / 属性等）。
+* 视频/场景音频流刚起播时 PipeWire/WirePlumber 可能按历史记录覆盖首次音量设置（实测日志出现请求 100% 回读 25%）：`set_stream_volume_until` 在回读与请求相差 >1% 时以 80 ms 间隔最多重试 4 次，确保壁纸音量最终生效。
+
 ## [1.1.12] - 2026-12-20
 
 功能版本：视频壁纸音轨、多屏频谱单路采集广播、渲染器采样/视频贴图硬解/粒子子层参数补齐，以及 COSMIC 遮挡状态解析修复。
@@ -1105,6 +1130,7 @@ double-present in the offline renderer, window-close respawn, and — most visib
 the wallpaper volume slider no longer moves the system volume (per-stream gain).
 Note: the prebuilt `.deb` requires `libc6 >= 2.43` (built on Debian forky).
 
+[1.1.13]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.12...v1.1.13
 [1.1.12]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.11...v1.1.12
 [1.1.11]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.10...v1.1.11
 [1.1.10]: https://github.com/Sunrise-Valley/wallpaper-hub/compare/v1.1.9...v1.1.10

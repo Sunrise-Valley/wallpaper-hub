@@ -6680,7 +6680,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-hub"
-version = "1.1.12"
+version = "1.1.13"
 dependencies = [
  "cosmic-client-toolkit",
  "cosmic-protocols",
@@ -6704,6 +6704,8 @@ dependencies = [
  "tokio",
  "ureq",
  "wayland-client",
+ "we-core",
+ "we-protocol",
  "we-scene",
  "zbus",
  "zip",
@@ -6952,6 +6954,14 @@ dependencies = [
  "once_cell",
  "pkg-config",
 ]
+
+[[package]]
+name = "we-core"
+version = "0.2.0"
+
+[[package]]
+name = "we-protocol"
+version = "0.2.0"
 
 [[package]]
 name = "we-scene"

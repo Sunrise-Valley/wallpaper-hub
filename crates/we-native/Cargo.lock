@@ -1624,8 +1624,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "we-core"
+version = "0.2.0"
+
+[[package]]
 name = "we-native"
-version = "1.1.12"
+version = "1.1.13"
 dependencies = [
  "image",
  "libc",
@@ -1636,9 +1640,15 @@ dependencies = [
  "wayland-protocols-plasma",
  "wayland-protocols-wlr",
  "wayland-scanner",
+ "we-core",
+ "we-protocol",
  "we-scene",
  "we-scene-render",
 ]
+
+[[package]]
+name = "we-protocol"
+version = "0.2.0"
 
 [[package]]
 name = "we-scene"
@@ -1660,6 +1670,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "we-core",
  "we-scene",
 ]
 

@@ -143,6 +143,20 @@ impl Drop for OwnPipe {
     }
 }
 
+/// 起子进程并设置 `PR_SET_PDEATHSIG`：父进程（worker）无论正常退出还是被强杀，
+/// 解码器/播放器都会收到 SIGTERM，不在会话里留下孤儿进程。
+fn spawn_with_pdeathsig(cmd: &mut Command) -> std::io::Result<Child> {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    cmd.spawn()
+}
+
 /// 一个文件的完整生命周期：起 `ffmpeg`（解码）+ `pw-cat`（播放），
 /// 中间每个块都先 `feed_pcm` 给渲染器（进程内，零拷贝到磁盘）。
 fn pipe_loop(
@@ -157,37 +171,25 @@ fn pipe_loop(
     let vol = volume.clamp(0.0, 1.0);
     let mut ff_cmd = Command::new(crate::video::ffmpeg_bin());
     crate::video::with_ffmpeg_env(&mut ff_cmd);
-    let mut ff = ff_cmd
+    ff_cmd
         .args(["-v", "error", "-i"])
         .arg(file)
         // 48kHz/立体声 f32le = 渲染器分析器的输入口径（`we_scene_render::audio::SAMPLE_RATE`）
         .args(["-f", "f32le", "-ac", "2", "-ar", "48000", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("ffmpeg 起不来：{e}"))?;
-    let mut pc = Command::new("pw-cat")
-        .args(["--playback", "--raw", "--rate", "48000", "--channels", "2", "--format", "f32"])
-        .arg("--volume")
-        .arg(format!("{vol:.3}"))
-        // 跟 `pw-play` 同一条名牌：音量只打这条流（见 `audio_sinks` 的说明）
-        .arg("-P")
-        .arg(format!("application.name={}", audio_sinks::APP_NAME))
-        .arg("-P")
-        .arg(format!("{}={tag}", audio_sinks::STREAM_TAG_KEY))
-        .arg("-P")
-        .arg(format!("application.process.id={}", std::process::id()))
-        .arg("-")
+        .stderr(Stdio::null());
+    let mut ff = spawn_with_pdeathsig(&mut ff_cmd).map_err(|e| format!("ffmpeg 起不来：{e}"))?;
+    let mut pc_cmd = audio_sinks::raw_player_command(vol, tag, std::process::id());
+    pc_cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| {
-            let _ = ff.kill();
-            let _ = ff.wait();
-            format!("pw-cat 起不来：{e}")
-        })?;
+        .stderr(Stdio::null());
+    let mut pc = spawn_with_pdeathsig(&mut pc_cmd).map_err(|e| {
+        let _ = ff.kill();
+        let _ = ff.wait();
+        format!("{} 起不来：{e}", audio_sinks::raw_player_name())
+    })?;
     // 自播管线**不经过** `Player::spawn_now`（一首接一首都是这条线程自己换文件）⇒
     // 每条新流都要把当前场景音量按上去，否则换歌就回到 100%。
     // 只排一个 tag：真正的百分比由音量线程从共享状态里读（它自己会等流建出来），
@@ -196,7 +198,7 @@ fn pipe_loop(
         let _ = tx.send(tag.to_string());
     }
     let mut out = ff.stdout.take().ok_or("拿不到 ffmpeg 的 stdout")?;
-    let mut sink = pc.stdin.take().ok_or("拿不到 pw-cat 的 stdin")?;
+    let mut sink = pc.stdin.take().ok_or("拿不到播放器的 stdin")?;
     // 每块 = 一个分析 hop（1024 帧 × 2 声道 × 4 字节 = 8KB）⇒ 21ms 一块，延迟极小
     let mut buf = vec![0u8; 8192];
     let mut pcm: Vec<f32> = Vec::with_capacity(2048);
@@ -242,6 +244,7 @@ impl Track {
         let file = self.files[self.idx % self.files.len()].clone();
         let vol = self.volume.clamp(0.0, 1.0);
         self.tag = tag.clone();
+        // 自播管线：own 频谱模式。
         if own_mode() {
             match OwnPipe::spawn(&file, vol, tag.clone(), vol_tx) {
                 Ok(p) => {
@@ -250,28 +253,19 @@ impl Track {
                     return;
                 }
                 Err(e) => {
-                    eprintln!("[音频] 自播管线起不来（{e}）—— 退回 pw-play");
+                    eprintln!("[音频] 自播管线起不来（{e}）—— 退回文件播放器");
                 }
             }
         }
-        match Command::new("pw-play")
-            .arg("--volume")
-            .arg(format!("{vol:.3}"))
-            // 名牌：`pactl list sink-inputs` 里靠它认出"我们这条流"（pw-play 是原生
-            // PipeWire 客户端，流里**没有** application.process.id，只能自己打标签）
-            .arg("-P")
-            .arg(format!("application.name={}", audio_sinks::APP_NAME))
-            .arg("-P")
-            .arg(format!("{}={tag}", audio_sinks::STREAM_TAG_KEY))
-            .arg("-P")
-            .arg(format!("application.process.id={}", std::process::id()))
-            .arg(&file)
-            .spawn()
-        {
+        let mut player = audio_sinks::file_player_command(&file, vol, &tag, std::process::id());
+        match spawn_with_pdeathsig(&mut player) {
             Ok(c) => self.child = Some(c),
             // 播放器不在 / 起不来：报一次，别每帧刷屏
             Err(e) => {
-                eprintln!("[音频] pw-play 起不来（{e}）—— 静音继续");
+                eprintln!(
+                    "[音频] {} 起不来（{e}）—— 静音继续",
+                    audio_sinks::file_player_name()
+                );
                 self.child = None;
             }
         }
@@ -399,7 +393,8 @@ impl VideoAudio {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut ff = ff_cmd.spawn().map_err(|e| format!("ffmpeg 起不来：{e}"))?;
+        let mut ff = spawn_with_pdeathsig(&mut ff_cmd)
+            .map_err(|e| format!("ffmpeg 起不来：{e}"))?;
         let out = match ff.stdout.take() {
             Some(o) => o,
             None => {
@@ -408,28 +403,20 @@ impl VideoAudio {
                 return Err("拿不到 ffmpeg 的 stdout".into());
             }
         };
-        let mut pc_cmd = Command::new("pw-cat");
+        let mut pc_cmd = audio_sinks::raw_player_command(1.0, &tag, std::process::id());
         pc_cmd
-            .args([
-                "--playback", "--raw", "--rate", "48000", "--channels", "2", "--format", "f32",
-                "--volume", "1.000",
-            ])
-            .arg("-P")
-            .arg(format!("application.name={}", audio_sinks::APP_NAME))
-            .arg("-P")
-            .arg(format!("{}={tag}", audio_sinks::STREAM_TAG_KEY))
-            .arg("-P")
-            .arg(format!("application.process.id={}", std::process::id()))
-            .arg("-")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut pc = match pc_cmd.spawn() {
+        let mut pc = match spawn_with_pdeathsig(&mut pc_cmd) {
             Ok(c) => c,
             Err(e) => {
                 let _ = ff.kill();
                 let _ = ff.wait();
-                return Err(format!("pw-cat 起不来：{e}"));
+                return Err(format!(
+                    "{} 起不来：{e}",
+                    audio_sinks::raw_player_name()
+                ));
             }
         };
         let sink = match pc.stdin.take() {
@@ -439,7 +426,7 @@ impl VideoAudio {
                 let _ = pc.wait();
                 let _ = ff.kill();
                 let _ = ff.wait();
-                return Err("拿不到 pw-cat 的 stdin".into());
+                return Err("拿不到播放器的 stdin".into());
             }
         };
         let copy = std::thread::Builder::new()

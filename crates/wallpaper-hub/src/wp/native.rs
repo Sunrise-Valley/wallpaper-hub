@@ -32,10 +32,23 @@ use crate::wp::proto;
 /// 后台连接持有的出站通道。
 static OUT: OnceLock<UnboundedSender<String>> = OnceLock::new();
 
-/// 内核 socket 默认位置（与内核 `--serve` 的约定）。
+/// 内核 socket 位置：优先内核服务的新路径
+/// `$XDG_RUNTIME_DIR/wallpaper-hub/kernel.sock`；如果只有旧版
+/// `$XDG_RUNTIME_DIR/we-native.sock` 存在（旧服务仍在运行），兼容回退到它。
 pub fn sock_path() -> PathBuf {
-    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
-    Path::new(&dir).join("we-native.sock")
+    let new = we_core::paths::kernel_socket_path();
+    let old = we_core::paths::legacy_kernel_socket_path();
+    let new_exists = new.exists();
+    let old_exists = old.exists();
+    sock_path_pick(new, old, new_exists, old_exists)
+}
+
+fn sock_path_pick(new: PathBuf, old: PathBuf, new_exists: bool, old_exists: bool) -> PathBuf {
+    if new_exists || !old_exists {
+        new
+    } else {
+        old
+    }
 }
 
 // ── 请求行（纯函数，可单测）─────────────────────────────────────────────────
@@ -76,6 +89,15 @@ pub fn cmd_set(fps: u64, scale: &str, effects: &str, sleep: &str) -> String {
 /// （投影是建的时候烘进去的），约 0.2 秒。
 pub fn cmd_set_fit(mode: &str) -> String {
     format!(r#"{{"cmd":"set","fit":"{}"}}"#, json_escape(mode))
+}
+
+/// 本地壁纸库根目录（控制面 API：内核持久化 `library_dirs` 并广播给各屏 worker）。
+pub fn cmd_set_library(roots: &[PathBuf]) -> String {
+    let items: Vec<String> = roots
+        .iter()
+        .map(|p| format!("\"{}\"", json_escape(&p.to_string_lossy())))
+        .collect();
+    format!(r#"{{"cmd":"library","roots":[{}]}}"#, items.join(","))
 }
 
 /// 省电策略矩阵：4 种遮挡状态各自选 normal / low / pause / terminate。
@@ -401,46 +423,13 @@ pub fn playing_matches_dir(status_path: &str, dir: &Path) -> bool {
     p == dir || p.parent() == Some(dir)
 }
 
-/// JSON 字符串转义（`\` 与 `"`）
-pub fn json_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-/// 从响应里取一个键的值：引号串去引号并解转义，裸值（true/false/数字）原样返回。
-pub fn raw_value(json: &str, key: &str) -> Option<String> {
-    let k = format!("\"{key}\"");
-    let i = json.find(&k)?;
-    let rest = &json[i + k.len()..];
-    let rest = &rest[rest.find(':')? + 1..];
-    let rest = rest.trim_start();
-    if let Some(stripped) = rest.strip_prefix('"') {
-        let mut out = String::new();
-        let mut esc = false;
-        for ch in stripped.chars() {
-            if esc {
-                out.push(ch);
-                esc = false;
-                continue;
-            }
-            match ch {
-                '\\' => esc = true,
-                '"' => return Some(out),
-                _ => out.push(ch),
-            }
-        }
-        return None;
-    }
-    let end = rest.find([',', '}']).unwrap_or(rest.len());
-    Some(rest[..end].trim().to_string())
-}
-
-pub fn get_bool(json: &str, key: &str) -> bool {
-    raw_value(json, key).as_deref() == Some("true")
-}
-
-pub fn get_num(json: &str, key: &str) -> Option<f64> {
-    raw_value(json, key)?.parse().ok()
-}
+// JSON scalar helpers and the versioned `hello` handshake live in `we-protocol`
+// so the UI and kernel can never drift on escaping/extraction rules.
+#[allow(unused_imports)]
+pub use we_protocol::{
+    Hello, PROTOCOL_VERSION, get_bool, get_num, hello_request as cmd_hello, json_escape,
+    parse_hello, raw_value,
+};
 
 /// 从 `set` 回执里取内核**实际生效**的四项 `(fps, scale, effects, sleep)`。
 ///
@@ -1120,6 +1109,68 @@ pub fn subscription() -> Subscription<Message> {
     })
 }
 
+/// Push event stream: subscribes to `status` events and feeds them into the same
+/// `Message::NativeStatus` path as polling. Falls back silently when an older
+/// kernel rejects `subscribe` (polling every 3 s still drives the UI).
+pub fn event_subscription() -> Subscription<Message> {
+    Subscription::run(|| {
+        cosmic::iced::stream::channel(
+            16,
+            |mut out: futures::channel::mpsc::Sender<Message>| async move {
+                use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+                loop {
+                    let path = sock_path();
+                    let mut unsupported = false;
+                    if let Ok(stream) = tokio::net::UnixStream::connect(&path).await {
+                        let (read_half, mut write_half) = stream.into_split();
+                        let req = we_protocol::subscribe_request(&["status"]);
+                        let sent = async {
+                            write_half.write_all(req.as_bytes()).await?;
+                            write_half.write_all(b"\n").await?;
+                            write_half.flush().await
+                        }
+                        .await
+                        .is_ok();
+                        if sent {
+                            let mut lines = tokio::io::BufReader::new(read_half).lines();
+                            while let Ok(Some(line)) = lines.next_line().await {
+                                if let Some((event, _seq)) = we_protocol::parse_event_header(&line) {
+                                    if event == "status" {
+                                        if let Some(data) = we_protocol::event_data(&line) {
+                                            if out.send(Message::NativeStatus(data)).await.is_err() {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                } else if !we_protocol::get_bool(&line, "ok") {
+                                    // Old kernel without `subscribe`: polling remains the fallback.
+                                    unsupported = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !unsupported {
+                        // The event stream ended (kernel restarted/stopped or cannot be reached).
+                        // Tell the UI the kernel state is gone so `perf_synced` resets and the
+                        // next status/event re-runs the connect-time sync (settings, props, colors…).
+                        let gone = r#"{"ok":false,"error":"内核事件流已断开"}"#.to_string();
+                        if out.send(Message::NativeStatus(gone)).await.is_err() {
+                            return;
+                        }
+                    }
+                    let delay = if unsupported {
+                        Duration::from_secs(60)
+                    } else {
+                        Duration::from_secs(1)
+                    };
+                    tokio::time::sleep(delay).await;
+                }
+            },
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1192,6 +1243,19 @@ mod tests {
             cmd_audio_sink(r#"a"b\c"#),
             r#"{"cmd":"audio","sink":"a\"b\\c"}"#
         );
+    }
+
+    #[test]
+    fn library_request_line_is_exact_and_escaped() {
+        let roots = vec![
+            PathBuf::from("/home/u/Pictures/Wallpapers"),
+            PathBuf::from(r#"/tmp/a"b\c"#),
+        ];
+        assert_eq!(
+            cmd_set_library(&roots),
+            r#"{"cmd":"library","roots":["/home/u/Pictures/Wallpapers","/tmp/a\"b\\c"]}"#
+        );
+        assert_eq!(cmd_set_library(&[]), r#"{"cmd":"library","roots":[]}"#);
     }
 
     #[test]
@@ -1434,10 +1498,18 @@ mod tests {
     }
 
     #[test]
-    fn sock_path_uses_xdg_runtime_dir() {
-        // 只验证拼装规则（不依赖当前环境真的存在）
+    fn sock_path_prefers_new_kernel_path_and_falls_back_to_legacy() {
+        let new = PathBuf::from("/run/user/1000/wallpaper-hub/kernel.sock");
+        let old = PathBuf::from("/run/user/1000/we-native.sock");
+        assert_eq!(sock_path_pick(new.clone(), old.clone(), false, false), new);
+        assert_eq!(sock_path_pick(new.clone(), old.clone(), false, true), old);
+        assert_eq!(sock_path_pick(new.clone(), old.clone(), true, true), new);
         let p = sock_path();
-        assert!(p.to_string_lossy().ends_with("we-native.sock"), "{p:?}");
+        assert!(
+            p.to_string_lossy().ends_with("wallpaper-hub/kernel.sock")
+                || p.to_string_lossy().ends_with("we-native.sock"),
+            "{p:?}"
+        );
     }
 
     /// 请求行的**逐字节**格式（含最容易踩的那个坑）：

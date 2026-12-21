@@ -1,325 +1,95 @@
 // SPDX-License-Identifier: MIT
-//
-//! **本地壁纸库根目录**（内核侧）。
 //!
-//! 内核从控制面拿到的只有一个 `apply` 的 `path`。界面那边知道壁纸在哪，但它可能给
-//! **id**（工坊那条老习惯：`…/workshop/content/431960/<id>`）而不是绝对路径 ——
-//! 壁纸搬到别处（比如 `~/Pictures/Wallpapers`）之后，旧的那条路径就不存在了。所以内核自己也
-//! 有一套同样的根目录表：路径不存在时按 id 去各根目录里找。
+//! Kernel-side library roots.
 //!
-//! 规则与界面侧 `wallpaper-hub/src/wp/library.rs` **完全一致**（内核不依赖 cosmic-config，
-//! 但它读同一个环境变量和同一个状态文件 ⇒ 两边看到的根目录永远一样）：
-//!
-//! 1. 环境变量 `WPHUB_LIBRARY_DIRS`（冒号分隔，支持 `~`）
-//! 2. 状态文件 `$XDG_DATA_HOME/wallpaper-hub/library_dirs`（**界面写、内核读**，
-//! 每次 apply 现读 ⇒ 界面里换目录之后内核不用重启）
-//! 3. 都没有 ⇒ 默认 `~/Pictures/Wallpapers`；旧 `~/Templates` 存在时作为次级根
-//!
-//! 另外 Steam 工坊目录（`…/steamapps/workshop/content/431960`）也总会加入候选
-//! —— **存在就有、不存在就没有**，绝不报错、也绝不提示装 Steam。
+//! Shared rules live in `we-core::library`. In addition the kernel keeps a
+//! runtime root table owned by the control plane (`library` command): the Hub no
+//! longer writes the `library_dirs` state file directly. The supervisor persists
+//! roots received over the API into `library_dirs` (kernel-owned state) and
+//! broadcasts them to workers; a worker uses its runtime roots first and falls
+//! back to env/state/defaults before the first command arrives.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::Mutex;
 
-/// 自定义根目录的环境变量（冒号分隔）。
-pub const ENV_DIRS: &str = "WPHUB_LIBRARY_DIRS";
-/// Wallpaper Engine 的 Steam appid —— 只用于拼工坊目录路径。
-pub const WE_APPID: u32 = 431960;
+pub use we_core::library::*;
 
-fn home() -> PathBuf {
-    crate::paths::home()
+static RUNTIME_ROOTS: Mutex<Option<Vec<PathBuf>>> = Mutex::new(None);
+
+/// Replace the process-local runtime library roots (called from the `library`
+/// control command). Returns the number of roots stored.
+pub fn set_runtime_roots(roots: Vec<PathBuf>) -> usize {
+    let n = roots.len();
+    *RUNTIME_ROOTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(roots);
+    n
 }
 
-/// `~/x` → `$HOME/x`。其余原样返回。
-pub fn expand(raw: &str) -> PathBuf {
-    let s = raw.trim();
-    if s == "~" {
-        home()
-    } else if let Some(rest) = s.strip_prefix("~/") {
-        home().join(rest)
-    } else {
-        PathBuf::from(s)
-    }
+/// Normalize roots received over the control plane (`~` expansion + dedupe).
+pub fn normalize_roots(raw: &[String]) -> Vec<PathBuf> {
+    dedupe(
+        raw.iter()
+            .map(|s| expand(s))
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect(),
+    )
 }
 
-/// 默认的用户根目录：`~/Pictures/Wallpapers`；旧版 `~/Templates` 存在时作为次级根。
-pub fn default_roots() -> Vec<PathBuf> {
-    let mut v = vec![crate::paths::default_wallpaper_root()];
-    let legacy = crate::paths::legacy_wallpaper_root();
-    if legacy.is_dir() && !v.contains(&legacy) {
-        v.push(legacy);
-    }
-    v
+/// JSON array of canonical root path strings.
+pub fn roots_json(roots: &[PathBuf]) -> String {
+    let items: Vec<String> = roots
+        .iter()
+        .map(|p| format!("\"{}\"", we_protocol::json_escape(&p.to_string_lossy())))
+        .collect();
+    format!("[{}]", items.join(","))
 }
 
-/// 升级迁移：旧状态文件第一项是 `~/Templates` 时，把新默认插到前面。
-fn promote_legacy_state(state: Vec<PathBuf>) -> Vec<PathBuf> {
-    let primary = crate::paths::default_wallpaper_root();
-    let legacy = crate::paths::legacy_wallpaper_root();
-    if state.first() == Some(&legacy) && !state.contains(&primary) {
-        let mut v = Vec::with_capacity(state.len() + 1);
-        v.push(primary);
-        v.extend(state);
-        return dedupe(v);
-    }
-    state
+/// Canonical `library` control line replayed to workers and returned in replies.
+pub fn command_line(roots: &[PathBuf]) -> String {
+    format!("{{\"cmd\":\"library\",\"roots\":{}}}", roots_json(roots))
 }
 
-fn dedupe(v: Vec<PathBuf>) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::with_capacity(v.len());
-    for p in v {
-        if !p.as_os_str().is_empty() && !out.contains(&p) {
-            out.push(p);
-        }
-    }
-    out
+/// Current runtime roots, if the control plane has provided them.
+pub fn runtime_roots() -> Option<Vec<PathBuf>> {
+    RUNTIME_ROOTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
-/// `libraryfolders.vdf` 里的 `"path" "…"` 行（额外的 Steam 库磁盘）。认不出来就当没有。
-fn vdf_library_paths(vdf: &Path) -> Vec<PathBuf> {
-    let Ok(s) = std::fs::read_to_string(vdf) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for line in s.lines() {
-        let l = line.trim();
-        let Some(rest) = l.strip_prefix("\"path\"") else {
-            continue;
-        };
-        let Some(rest) = rest.trim().strip_prefix('"') else {
-            continue;
-        };
-        let Some(end) = rest.find('"') else {
-            continue;
-        };
-        let p = rest[..end].trim();
-        if !p.is_empty() {
-            out.push(PathBuf::from(p));
-        }
-    }
-    out
-}
-
-fn workshop_subdir() -> PathBuf {
-    Path::new("steamapps/workshop/content").join(WE_APPID.to_string())
-}
-
-/// Steam 工坊目录的**候选**，只返回真的存在的那些。
-pub fn steam_roots() -> Vec<PathBuf> {
-    let h = home();
-    let mut cands = vec![
-        h.join(".local/share/Steam").join(workshop_subdir()),
-        h.join(".steam/steam").join(workshop_subdir()),
-        h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam")
-            .join(workshop_subdir()),
-    ];
-    for lib in vdf_library_paths(&h.join(".local/share/Steam/steamapps/libraryfolders.vdf")) {
-        cands.push(lib.join(workshop_subdir()));
-    }
-    cands.retain(|p| p.is_dir());
-    dedupe(cands)
-}
-
-/// 把一段文本切成目录表：冒号 / 换行 / 逗号都算分隔符，`#` 开头的行当注释。
-pub fn parse_list(s: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for part in s.split([':', '\n', ',']) {
-        let p = part.trim();
-        if p.is_empty() || p.starts_with('#') {
-            continue;
-        }
-        out.push(expand(p));
-    }
-    dedupe(out)
-}
-
-/// 状态文件：界面写、内核读。
-pub fn state_file() -> PathBuf {
-    crate::paths::data_dir().join("library_dirs")
-}
-
-pub fn read_state_from(path: &Path) -> Vec<PathBuf> {
-    match std::fs::read_to_string(path) {
-        Ok(s) => parse_list(&s),
-        Err(_) => Vec::new(),
-    }
-}
-
-pub fn read_state() -> Vec<PathBuf> {
-    read_state_from(&state_file())
-}
-
-/// 状态文件里的根目录 → 实际使用的用户根（规则与界面侧一致）。
-fn state_roots(state: Vec<PathBuf>) -> Vec<PathBuf> {
-    if state.is_empty() {
-        return default_roots();
-    }
-    if !state.iter().any(|p| p.is_dir()) {
-        let mut v = default_roots();
-        v.extend(state);
-        return dedupe(v);
-    }
-    promote_legacy_state(state)
-}
-
-/// 用户自定义根目录（不含可选 Steam 源）。
-pub fn user_roots() -> Vec<PathBuf> {
-    if let Ok(v) = std::env::var(ENV_DIRS) {
-        let dirs = parse_list(&v);
-        if !dirs.is_empty() {
-            return dirs;
-        }
-    }
-    // 兼容旧开关：`WE_WORKSHOP_DIR` 现在只当**一个根目录**用。
-    if let Ok(p) = std::env::var("WE_WORKSHOP_DIR") {
-        if !p.trim().is_empty() {
-            return vec![expand(&p)];
-        }
-    }
-    let state = read_state();
-    if !state.is_empty() {
-        return state_roots(state);
-    }
-    default_roots()
-}
-
-/// 全部扫描根目录 = 用户目录（在前）+ 可选的 Steam 目录（在后）。
-pub fn roots() -> Vec<PathBuf> {
-    let mut v = user_roots();
-    v.extend(steam_roots());
-    dedupe(v)
-}
-
-/// 在给定根目录里按 id（= 目录名）找壁纸目录。
-pub fn resolve_id_in(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
-    let id = id.trim().trim_matches('/');
-    if id.is_empty() || id.contains('/') || id == ".." || id == "." {
-        return None;
-    }
-    roots.iter().map(|r| r.join(id)).find(|d| d.is_dir())
-}
-
-/// 按 id 找壁纸目录（用当前有效的根目录）。
-pub fn resolve_id(id: &str) -> Option<PathBuf> {
-    resolve_id_in(&roots(), id)
-}
-
-/// 控制面给的 `path` → 真正存在的路径。
-///
-/// * 路径本身存在 ⇒ 原样返回（**不动**用户/界面给的绝对路径）；
-/// * 否则把它当**壁纸 id**（`<root>/<id>`）在各根目录里找 —— 壁纸从 Steam 工坊目录
-/// 搬到了别的库根目录、界面还发着旧路径时，这条兜底就能救回来；
-/// * 都没有 ⇒ `None`（调用方照旧报"路径不存在"）。
+/// Resolve a control-plane path using runtime roots when present, otherwise the
+/// shared default resolution (env / state file / defaults).
 pub fn resolve_source(raw: &str) -> Option<PathBuf> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return None;
+    match runtime_roots() {
+        Some(roots) => we_core::library::resolve_source_in(&roots, raw),
+        None => we_core::library::resolve_source(raw),
     }
-    let p = PathBuf::from(s);
-    if p.exists() {
-        return Some(p);
-    }
-    let id = Path::new(s.trim_end_matches('/'))
-        .file_name()?
-        .to_string_lossy()
-        .to_string();
-    resolve_id(&id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn tmpdir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("we-lib-test-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn default_root_is_pictures_wallpapers_with_legacy_secondary() {
-        let d = default_roots();
-        assert_eq!(d[0], crate::paths::default_wallpaper_root());
-        assert!(
-            d[0].ends_with(crate::paths::WALLPAPERS_DIR_NAME),
-            "{}",
-            d[0].display()
-        );
-        let legacy = crate::paths::legacy_wallpaper_root();
-        if legacy.is_dir() {
-            assert!(d.contains(&legacy), "旧 ~/Templates 存在时应作为次级根");
-        }
-    }
-
-    #[test]
-    fn legacy_state_promotes_new_primary_in_front() {
-        let legacy = crate::paths::legacy_wallpaper_root();
-        let primary = crate::paths::default_wallpaper_root();
-        let promoted = promote_legacy_state(vec![legacy.clone(), PathBuf::from("/opt/walls")]);
-        assert_eq!(promoted[0], primary);
-        assert!(promoted.contains(&legacy));
-        let custom = vec![PathBuf::from("/data/walls")];
-        assert_eq!(promote_legacy_state(custom.clone()), custom);
-    }
-
-    #[test]
-    fn stale_state_falls_back_to_defaults_but_keeps_old_entry() {
-        let stale = PathBuf::from("/definitely/not/a/real/wallpaper/root");
-        let roots = state_roots(vec![stale.clone()]);
-        assert_eq!(roots[0], crate::paths::default_wallpaper_root());
-        assert!(roots.contains(&stale), "旧根要保留，磁盘回来时还能扫到");
-    }
-
-    #[test]
-    fn parse_list_splits_colon_and_newline() {
-        assert_eq!(
-            parse_list("~/a:/opt/b\n# c\n/opt/d"),
-            vec![home().join("a"), PathBuf::from("/opt/b"), PathBuf::from("/opt/d")]
-        );
-    }
-
-    #[test]
-    fn resolve_id_finds_dir_in_any_root() {
-        let a = tmpdir("a");
-        let b = tmpdir("b");
-        std::fs::create_dir_all(a.join("111")).unwrap();
-        std::fs::create_dir_all(b.join("3704273480")).unwrap();
-        let roots = vec![a.clone(), b.clone()];
-        assert_eq!(resolve_id_in(&roots, "111"), Some(a.join("111")));
-        assert_eq!(
-            resolve_id_in(&roots, "3704273480"),
-            Some(b.join("3704273480")),
-            "壁纸搬到第二个根目录后也要找得到"
-        );
-        assert_eq!(resolve_id_in(&roots, "nope"), None);
-        assert_eq!(resolve_id_in(&roots, "../x"), None);
-        let _ = std::fs::remove_dir_all(&a);
-        let _ = std::fs::remove_dir_all(&b);
-    }
-
-    #[test]
-    fn resolve_source_keeps_existing_paths_and_rescues_stale_ones() {
-        let root = tmpdir("src");
-        let d = root.join("3704273480");
-        std::fs::create_dir_all(&d).unwrap();
-        // 1) 存在的路径原样返回（不做什么"聪明"的重写）
-        assert_eq!(resolve_source(&*d.to_string_lossy()), Some(d.clone()));
-        // 2) 旧路径（Steam 里已经搬走）⇒ 按 id 到根目录里捞回来
-        unsafe { std::env::set_var(ENV_DIRS, root.to_string_lossy().to_string()) };
-        let stale = "/home/user/.local/share/Steam/steamapps/workshop/content/431960/3704273480";
-        assert_eq!(resolve_source(stale), Some(d.clone()), "旧路径不存在时按 id 兜底");
-        assert_eq!(resolve_source("3704273480"), Some(d.clone()), "只给 id 也行");
-        assert_eq!(resolve_source("9999999999"), None);
-        assert_eq!(resolve_source(""), None);
-        assert_eq!(resolve_source("   "), None);
-        unsafe { std::env::remove_var(ENV_DIRS) };
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn steam_roots_only_existing_dirs() {
-        for p in steam_roots() {
-            assert!(p.is_dir());
-        }
+    fn runtime_roots_override_default_lookup_and_are_useable_for_ids() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "we-native-lib-runtime-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("424242");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = runtime_roots();
+        assert_eq!(set_runtime_roots(vec![root.clone()]), 1);
+        assert_eq!(resolve_source("424242"), Some(dir.clone()));
+        // Existing paths pass through unchanged regardless of roots.
+        assert_eq!(resolve_source(&dir.to_string_lossy()), Some(dir.clone()));
+        *RUNTIME_ROOTS.lock().unwrap_or_else(|e| e.into_inner()) = old;
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -83,10 +83,10 @@ fn main() -> cosmic::iced::Result {
                 println!(
                     "wallpaper-hub {} — COSMIC front-end for the native Wallpaper Engine kernel\n\n\
                      Usage: wallpaper-hub [--page <name>] [--apply-first] [--win-w N] [--win-h N] [--mini]\n\n\
-                     The UI talks to the kernel over $XDG_RUNTIME_DIR/we-native.sock;\n\
-                     it starts the kernel service on launch (reusing an existing one) and\n\
-                     stops it when you quit from the tray. Closing the window keeps the\n\
-                     app in the tray; use the tray to show it again or quit.",
+                     The UI talks to the kernel over $XDG_RUNTIME_DIR/wallpaper-hub/kernel.sock;\n\
+                     it connects to the independent kernel service (starting it if needed).\n\
+                     Closing the window keeps the app in the tray; quitting from the tray\n\
+                     exits the UI while the kernel service keeps running.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -182,9 +182,8 @@ fn main() -> cosmic::iced::Result {
     // 事件循环**返回**是"静默退出"的唯一看不见的出口：run 正常返回 ⇒ 进程退出码 0、
     // 没有任何 panic/error（journal 里只剩 systemd 的 Consumed 行）。这里把它钉出来。
     //
-    // 退出闸门：AppModel::drop 已经调过 `kernel::shutdown`（停掉 UI 属主的内核）；
-    // 这里再调一次是因为 `run` 返回的路径上 Drop 的时机依赖实现，而 shutdown
-    // 是幂等的 —— 多这一下不会重复停，只会保证"进程走之前内核一定处理完"。
+    // 退出闸门：内核服务由 systemd/宿主独立托管，纯客户端退出不会停止它；
+    // `kernel::shutdown` 只记一次退出日志（幂等），保证 `run` 返回时也留下痕迹。
     kernel::shutdown();
     tray::shutdown();
     single::cleanup();

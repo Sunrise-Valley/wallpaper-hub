@@ -1,8 +1,9 @@
 [Unit]
 Description=Wallpaper Hub (COSMIC front-end for the native Wallpaper Engine kernel)
 Documentation=https://github.com/Sunrise-Valley/wallpaper-hub
-# The UI is optional: it browses/applies wallpapers over the kernel's control plane.
-# It is a user unit started with the graphical session; the kernel unit is pulled in.
+# The UI is a pure client: it browses/applies wallpapers over the kernel's control
+# plane and can run without owning the kernel. The kernel service stays running
+# when the UI exits; Wants= lets a UI login still pull the kernel in by default.
 PartOf=graphical-session.target
 # Do NOT order this unit After=graphical-session.target: Plasma's
 # plasma-workspace.target is itself ordered Before=graphical-session.target, and

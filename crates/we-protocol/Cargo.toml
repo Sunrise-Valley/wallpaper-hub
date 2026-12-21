@@ -1,0 +1,8 @@
+[package]
+name = "we-protocol"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Versioned control-plane protocol helpers shared by the Wallpaper Hub UI and kernel"
+
+[dependencies]

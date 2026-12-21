@@ -34,7 +34,7 @@
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub 主界面：已安装壁纸、右侧详情与属性面板">
 </p>
 
-**版本：** 1.1.12 ·
+**版本：** 1.1.13 ·
 [官网](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -47,7 +47,7 @@
 | [官网](https://sunrise-valley.github.io/wallpaper-hub/) | 功能介绍、安装包、兼容性矩阵与常见问题 |
 | [架构](docs/ARCHITECTURE.md) | 解析器、渲染器、内核、控制面和磁盘数据 |
 | [构建](docs/BUILDING.md) | 依赖、逐 crate 构建、运行、测试 |
-| [打包](docs/PACKAGING.md) | Debian/Kubuntu/forky 三个包、验证与发布流程 |
+| [打包](docs/PACKAGING.md) | 通用 deb/RPM 包、验证与发布流程 |
 | [兼容性](docs/COMPATIBILITY.md) | 桌面/合成器支持、GNOME/Ubuntu 说明 |
 | [安全](docs/SECURITY.md) | 威胁模型、输入限制、漏洞报告方式 |
 | [第三方许可](THIRD_PARTY_NOTICES.md) | vendored 代码、Rust 依赖和 artwork 的许可证清单 |
@@ -76,19 +76,20 @@ GNOME 不实现 `wlr-layer-shell`；Ubuntu 26.04 还是 Wayland-only，已经没
 
 | 系统 | 包 | 说明 |
 |---|---|---|
-| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.12_amd64.deb` | apt 系通用包；不依赖系统 ffmpeg/libav |
-| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.12-1.x86_64.rpm` | dnf/zypper 系通用包；同样内置 FFmpeg |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.13_amd64.deb` | apt 系通用包；不依赖系统 ffmpeg/libav |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.13-1.x86_64.rpm` | dnf/zypper 系通用包；同样内置 FFmpeg |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.12_amd64.deb
-# 或者：sudo dnf install ./wallpaper-hub-1.1.12-1.x86_64.rpm
+sudo apt install ./wallpaper-hub_1.1.13_amd64.deb
+# 或者：sudo dnf install ./wallpaper-hub-1.1.13-1.x86_64.rpm
 systemctl --user daemon-reload
-systemctl --user enable --now wallpaper-hub.service
+systemctl --user enable --now wallpaper-native-kernel.service wallpaper-hub.service
 ```
 
 `enable` 会同时为 `graphical-session.target`（COSMIC / wlroots 会话）和
-`plasma-workspace.target`（KDE Plasma 5.27 / 6）创建自启动链接；登录后界面与内核
-会随会话启动（KDE 若没有自动启动，确认执行过上面的 `enable`）。
+`plasma-workspace.target`（KDE Plasma 5.27 / 6）创建自启动链接。内核服务是独立后台
+服务，界面只是控制面客户端：退出界面（或只启用 `wallpaper-native-kernel.service`）
+时壁纸继续显示；停止壁纸用 `systemctl --user stop wallpaper-native-kernel.service`。
 
 其它发行版（如 Arch/Nix）或需要改代码：按 [构建](docs/BUILDING.md) 编译，或运行
 `packaging/build-deb.sh` / `packaging/build-rpm.sh` 生成对应包。
@@ -101,7 +102,8 @@ systemctl --user enable --now wallpaper-hub.service
 - 命令行：`we-ctl apply-scene <id|路径>`、`pause`、`status`（源码树里是
   `scripts/we-ctl`）；多屏可用 `--output <屏幕>` / `--outputs A,B` 定向，
   `we-ctl unassign` 取消逐屏绑定。
-- 关闭主窗口后应用留在托盘；托盘「退出」才会停止内核。
+- 关闭主窗口后界面留在托盘；托盘「退出」只退出界面，内核服务独立运行、壁纸保持显示
+  （停止壁纸：`systemctl --user stop wallpaper-native-kernel.service`）。
 - 下载只接受 scene / video / image；`application` / `web`、脚本、压缩包、符号链接
   和可执行文件会在导入前被拒绝。工坊详情页可自行勾选「同时订阅到 Steam 创意工坊」
   （默认不勾选，下载不会自动修改账号订阅列表）。

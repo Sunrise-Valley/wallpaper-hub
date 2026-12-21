@@ -5,7 +5,7 @@
 //! 菜单只有两项 —— `显示主窗口` / `退出`：
 //!
 //! * 点图标（左键 Activate）也等于「显示主窗口」；
-//! * `退出` 只发一条 [`Message::Quit`]，真正的收尾（停内核 → 退事件循环）在 app 里
+//! * `退出` 只发一条 [`Message::Quit`]，收尾（退出界面；内核服务继续运行）在 app 里
 //! 走**同一条** `quit` 路径，托盘自己不碰 systemctl（否则退出逻辑就有两份）。
 //!
 //! ksni 的 blocking API 在**自己的线程**里跑 D-Bus 服务，回调只做一次 `mpsc::send`
@@ -73,7 +73,7 @@ impl ksni::Tray for HubTray {
                 label: "退出".into(),
                 icon_name: "application-exit-symbolic".into(),
                 activate: Box::new(|t: &mut Self| {
-                    // 只发命令：停内核 + 退事件循环在 app 的 quit 里统一做
+                    // 只发命令：退出界面收尾在 app 的 quit 里统一做
                     let _ = t.tx.send(Cmd::Quit);
                 }),
                 ..Default::default()

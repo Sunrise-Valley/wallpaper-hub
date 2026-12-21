@@ -2,6 +2,13 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
+## 已完成（包含在 v1.1.13）
+
+- **发布准备（2026-12-21）**：版本号升至 `1.1.13`；在 Ubuntu 24.04 沙箱构建通用 deb `wallpaper-hub_1.1.13_amd64.deb`（`fea93466…`，glibc ≥ 2.39，AppStream 校验与私有 FFmpeg 视频探针通过）；在 Fedora 42 Docker 构建通用 RPM `wallpaper-hub-1.1.13-1.x86_64.rpm`（`e72a00fd…`）。测试：`we-core` 23、`we-protocol` 7、`we-scene` 45、`we-scene-render` 345、`we-native` 127、`wallpaper-hub` 237 passed / 6 ignored。
+- **模块拆分第一至三步**：新增共享 `we-core` / `we-protocol`；运行时状态所有权收归内核（`library` API、`kernel_scene_props.json`、`props` 查询、`subscribe` 状态事件流）；内核服务独立自启，Hub 变为纯客户端，退出界面不停止壁纸，内核重启后自动重连并重新同步。
+- **本地全功能测试修复**：修复内核重启后 Hub 未重新下发界面设置（事件流断开通知触发 `perf_synced` 复位）；修复音频流起播音量被 PipeWire/WirePlumber 历史音量覆盖（回读校验并有限重试）。
+- **评估后放弃 Flatpak 沙箱打包**：Flathub 要求应用自包含，而 COSMIC 对沙箱客户端隐藏 layer-shell，宿主内核 + 沙箱 UI 无法满足提交要求；已移除 Flatpak manifest/脚本及相关代码分支，保留模块化与独立服务架构。
+
 ## 已完成（包含在 v1.1.12）
 
 - **发布准备（2026-12-20）**：版本号升至 `1.1.12`；在 Ubuntu 24.04 沙箱构建通用 deb `wallpaper-hub_1.1.12_amd64.deb`（`38a20119…`，glibc ≥ 2.39，AppStream/desktop 校验与私有 FFmpeg 视频探针通过）；在 Fedora 42 Docker 构建通用 RPM `wallpaper-hub-1.1.12-1.x86_64.rpm`（`5e5cbb39…`）。测试：`we-scene` 45、`we-scene-render` 351、`we-native` 138、`wallpaper-hub` 250 passed / 7 ignored。

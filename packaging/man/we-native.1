@@ -1,4 +1,4 @@
-.TH WE-NATIVE 1 "2026-12-20" "wallpaper-hub 1.1.12" "User Commands"
+.TH WE-NATIVE 1 "2026-12-21" "wallpaper-hub 1.1.13" "User Commands"
 .SH NAME
 we-native \- native Wayland layer-shell wallpaper kernel
 .SH SYNOPSIS
@@ -37,14 +37,15 @@ Engine scene packages itself through
 .IR we-scene-render ;
 no Wine, Electron or WebView is involved.
 .PP
-In service mode it accepts one-line JSON commands on a Unix socket. The UI
-starts and stops this service automatically; direct invocation is useful for
-scripting and diagnostics.
+In service mode it accepts one-line JSON commands on a Unix socket. On installed
+systems it runs independently as the user service wallpaper-native-kernel.service
+(started with the graphical session); the UI is a pure client and does not stop it
+on exit. Direct invocation is useful for scripting and diagnostics.
 .SH OPTIONS
 .TP
 .B \-\-serve \fIsocket\fR
-Run as a service and accept control-plane commands on \fIsocket\fR. The UI uses
-.IR $XDG_RUNTIME_DIR/we-native.sock .
+Run as a service and accept control-plane commands on \fIsocket\fR. The systemd unit
+uses .IR $XDG_RUNTIME_DIR/wallpaper-hub/kernel.sock .
 .TP
 .B \-\-scene \fIdir\fR
 Play one scene wallpaper directory.
@@ -75,8 +76,8 @@ Print version or help and exit.
 .SH ENVIRONMENT
 .TP
 .B WPHUB_LIBRARY_DIRS
-Colon-separated wallpaper library roots. Overrides the state file written by the
-UI.
+Colon-separated wallpaper library roots. Overrides the kernel-maintained state file
+(written by the supervisor from the UI's library API command).
 .TP
 .B WE_ASSETS_DIR
 Optional override for the Wallpaper Engine asset directory used by scenes that

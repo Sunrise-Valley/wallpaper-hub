@@ -61,15 +61,16 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
 // 固有噪声）。把这两类 lint 限定在这个模块内允许；main.rs 自己的代码照样受全部 lint 约束。
 #[allow(unused_imports, ambiguous_import_visibilities)]
 mod audio;
-/// **app 存档恢复**：内核重启后把运行时下发的属性覆盖表与逐场景帧率找回来
-/// （读 `~/.local/share/wallpaper-hub/{prop_overrides,scene_fps}.json`，只读不写）。
-/// 开关 `WE_RESTORE_APP_STATE=0` ⇒ 关（默认开，关时逐字节等于旧行为）。
+/// 旧版 app 存档格式兼容解析器（迁移 `prop_overrides.json` 用；状态归内核所有，见 `runtime_props`）。
 mod app_state;
 /// PipeWire/PulseAudio sink 枚举与选择（音频频谱"跟哪一路输出"）
 mod audio_sinks;
 /// **本地壁纸库根目录**：`apply` 给的路径不存在时，按壁纸 id 到各根目录
 /// （默认 `~/Pictures/Wallpapers`、旧 `~/Templates` 等 + 可选的 Steam 工坊目录）里找回来。
 mod library;
+/// 内核自有的逐场景属性覆盖快照（`kernel_scene_props.json`，只由内核写；
+/// 首次启动时从旧 UI 文件 `prop_overrides.json` 迁移一次）。
+mod runtime_props;
 mod paths;
 mod cosmic_toplevel;
 mod watchdog;
@@ -339,6 +340,15 @@ mod video {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
+            #[cfg(target_os = "linux")]
+            unsafe {
+                use std::os::unix::process::CommandExt;
+                c.pre_exec(|| {
+                    // worker 被强杀时解码器也要退出，避免留下孤儿 ffmpeg。
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                    Ok(())
+                });
+            }
             let mut child = c.spawn()?;
             let out = child.stdout.take().expect("stdout 被 piped 了");
             println!(
@@ -598,6 +608,15 @@ mod serve {
     #[derive(Debug)]
     pub enum Cmd {
         Status,
+        /// Protocol handshake: advertises protocol version, service identity and capabilities.
+        Hello,
+        /// 控制面下发本地壁纸库根目录（宿主/界面不再直接写 kernel 状态文件；
+        /// supervisor 持久化 `library_dirs` 并广播给 worker）。
+        Library { roots: Vec<String> },
+        /// 读取内核自有的逐场景属性快照（不改变运行中的覆盖表）。
+        Props { scene: String },
+        /// 订阅状态事件流（仅 supervisor 支持；首行回执后持续推送 event 信封）。
+        Subscribe { events: Vec<String> },
         /// 帧转储（`we-ctl dump <前缀> <张数>`）：把接下来 N 帧的**上屏画面**额外渲一份到 PNG，
         /// 并附一份逐帧旁注（场景时刻 / 当时的指针值 / 来源 / 全局事件数）。
         /// 为什么需要：壁纸被窗口盖住时抓屏看不到它，而转储拿的是**壁纸自己的帧** ——
@@ -801,35 +820,35 @@ mod serve {
         }
     }
 
-    /// 极简 JSON 取值（够用就好：字符串/裸值都吃，支持 \" 与 \\ 转义）
+    /// 字符串字段取值（与 `we-protocol::string_field` 同一实现，引号串去引号并解转义）。
     pub fn field(s: &str, key: &str) -> Option<String> {
-        let k = format!("\"{key}\"");
-        let i = s.find(&k)?;
-        let rest = &s[i + k.len()..];
-        let rest = &rest[rest.find(':')? + 1..];
-        let rest = rest.trim_start();
-        let stripped = rest.strip_prefix('"')?;
-        let mut out = String::new();
-        let mut esc = false;
-        for ch in stripped.chars() {
-            if esc {
-                out.push(ch);
-                esc = false;
-                continue;
-            }
-            match ch {
-                '\\' => esc = true,
-                '"' => return Some(out),
-                _ => out.push(ch),
-            }
-        }
-        // 没引号的裸值（true/false/数字）
-        Some(out)
+        we_protocol::string_field(s, key)
     }
 
     pub fn parse(line: &str) -> Cmd {
         match field(line, "cmd").as_deref() {
             Some("status") => Cmd::Status,
+            Some("hello") => Cmd::Hello,
+            Some("library") => Cmd::Library {
+                roots: we_protocol::string_array_field(line, "roots"),
+            },
+            Some("props") => Cmd::Props {
+                scene: field(line, "scene").unwrap_or_default(),
+            },
+            Some("subscribe") => {
+                let mut events = we_protocol::string_array_field(line, "events");
+                if events.is_empty() {
+                    if let Some(one) = field(line, "events") {
+                        if !one.trim().is_empty() {
+                            events.push(one);
+                        }
+                    }
+                }
+                if events.is_empty() {
+                    events.push("status".to_string());
+                }
+                Cmd::Subscribe { events }
+            }
             Some("apply") => Cmd::Apply {
                 kind: field(line, "kind").unwrap_or_else(|| "image".to_string()),
                 path: field(line, "path").unwrap_or_default(),
@@ -1106,44 +1125,28 @@ mod serve {
         out
     }
 
-    /// JSON 字符串转义
+    /// JSON 字符串转义（共享实现在 `we-protocol`）
     pub fn jesc(s: &str) -> String {
-        s.replace('\\', "\\\\").replace('"', "\\\"")
+        we_protocol::json_escape(s)
     }
 
     /// 取数字字段：**引号可选**（`"fps":15` 和 `"fps":"15"` 都收 ✓）。
     /// 踩过的坑：界面按 JSON 规范发数字，而原来的 field 只认带引号的字符串，
     /// 于是 `set` 一路"成功"但 fps 根本没变 ✗ —— 协议测试必须用真实 payload 打一遍。
     pub fn num_field(line: &str, key: &str) -> Option<u64> {
-        let pat = format!("\"{key}\":");
-        let i = line.find(&pat)? + pat.len();
-        let rest = line[i..].trim_start().trim_start_matches('"');
-        let end = rest
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(rest.len());
-        rest[..end].parse().ok()
+        we_protocol::num_field(line, key)
     }
 
     /// 取布尔字段（裸值形式，如 `"clear":true`）。字段不存在 / 不是 true ⇒ false。
     pub fn bool_field(line: &str, key: &str) -> bool {
-        let pat = format!("\"{key}\":");
-        match line.find(&pat) {
-            Some(i) => line[i + pat.len()..].trim_start().starts_with("true"),
-            None => false,
-        }
+        we_protocol::bool_field(line, key)
     }
 
     /// 取浮点字段：**引号可选**（`"x":0.3` / `"x":"0.3"` 都收）。取不到 / 不成数字 ⇒ None。
     /// 为什么单开一个而不是改 `num_field`：鼠标位置是 `[0,1]` 的**小数**，而 `num_field`
     /// 只吃整数（`0.3` 会被它截成 0 ⇒ 鼠标永远在左上角）。两个函数各自的用例都测。
     pub fn f32_field(line: &str, key: &str) -> Option<f32> {
-        let pat = format!("\"{key}\":");
-        let i = line.find(&pat)? + pat.len();
-        let rest = line[i..].trim_start().trim_start_matches('"');
-        let end = rest
-            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E'))
-            .unwrap_or(rest.len());
-        rest[..end].parse().ok()
+        we_protocol::f32_field(line, key)
     }
 
     /// 从一行请求里取 `"props": { … }` 的内容（外层花括号之间的原文）。
@@ -2021,7 +2024,7 @@ fn main() {
             .unwrap_or(false)
             || global_ver("org_kde_plasma_shell").is_some();
         if kde_like {
-            eprintln!("[警告] 仍未拿到 org_kde_plasma_window_management（启动时已自动检查/注册 KDE 授权条目；沙盒客户端如 Flatpak 会被 KWin 拒绝，或系统缺少 kbuildsycoca6/5 导致应用索引未刷新）：全屏检测不可用");
+            eprintln!("[警告] 仍未拿到 org_kde_plasma_window_management（启动时已自动检查/注册 KDE 授权条目，或系统缺少 kbuildsycoca6/5 导致应用索引未刷新）：全屏检测不可用");
         } else {
             eprintln!("[警告] 没有可用的窗口状态协议（zcosmic / wlr / KDE 都没有）：全屏检测不可用");
         }
@@ -4158,25 +4161,18 @@ impl Wall {
         }
     }
 
-    /// **app 存档恢复**：把「当前这一个场景」的属性覆盖表与帧率写回运行时。
-    /// 为什么必须做（这条坑反复踩过）：属性覆盖表（`set-prop`）与 fps（`{"cmd":"set","fps":N}`）
-    /// 都只是**内核内存里的状态**，进程一重启就全没了 ⇒ 桌面退回**作者默认属性** + drop-in 的
-    /// 默认帧率。为了上屏渲染器修复，内核被反复重装/重启，于是用户看到的就是错的
-    /// （实测：X-Ray 场景 `xrayversion` 回到 `false` ⇒ "X-Ray 消失了"）。
-    /// 界面（shell）自己有一份事实存档（`~/.local/share/wallpaper-hub/*.json`），但它不一定在跑、
-    /// 也不一定在重启那一刻补发 ⇒ **内核自己**按同一份存档恢复一次（**只读存档**，一个字都不写）。
+    /// **运行时状态恢复**：把「当前这一个场景」的属性覆盖表写回运行时。
+    /// 属性覆盖表（`set-prop`）只是**内核内存里的状态**，进程一重启就全没了 ⇒
+    /// 内核自己维护快照 `kernel_scene_props.json`（旧 `prop_overrides.json` 首次读取时迁移）。
+    /// 界面不再直接写这个文件，只通过 `set-prop` 控制面命令下发给内核，由内核落盘。
     /// 调用点只有两个，都是"一次性"的：① 内核启动时；② 每次**成功 apply 一个 scene** 之后。
-    /// **没有定时器、没有轮询** —— app 随时可以重发（它优先）：它发晚了就覆盖我们恢复的值，
-    /// 而值来自同一份存档 ⇒ 不会来回抖。
+    /// 界面补发晚到也会走同一条 `set-prop` 路径，覆盖成同一套值。
     /// ⚠ 必须在**渲染器建起来之前**调用：覆盖表是 `build` 时逐对象/逐特效解析显隐的
     /// （`Visibility::resolve`）。apply 路径上渲染器在 `tick_scene` 里才建 ⇒ 放在 `apply_source`
     /// 里天然早于它。
-    /// ⚠ 开关 `WE_RESTORE_APP_STATE=0` ⇒ 这里**立刻返回**：连存档都不读、日志也不打、
-    /// 渲染器与 fps 一个字都不动 ⇒ 与旧内核逐字节一致。
+    /// ⚠ 开关 `WE_RESTORE_APP_STATE=0` ⇒ 连存档都不读、日志也不打、一个字都不动。
     fn restore_app_state(&mut self, why: &str) {
-        // 开关关 ⇒ 连存档都不读（`decide_in` 的早退）、日志不打、一个字都不动
-        let enabled = app_state::restore_enabled();
-        if !enabled {
+        if !app_state::restore_enabled() {
             return;
         }
         let Some(path) = self.scene_path.clone() else {
@@ -4186,28 +4182,22 @@ impl Wall {
             eprintln!("[启动恢复] 场景 id 推不出来（path={path}）⇒ 跳过 · 触发={why}");
             return;
         };
-        let dec = app_state::decide_here(enabled, &id);
-        if let Some(line) = dec.log_line(why) {
-            // 一行证据：证明存档真的被读了、恢复了几条、fps 是多少、值是哪来的（存档/缺省）
-            println!("{line}");
-        }
-        // 决策 = 一串**纯数据**动作（`app_state::Action`）⇒ 这里只负责落地，不做判断。
-        // 没有动作（开关关/存档不可用/没有当前场景）⇒ 什么都不动、什么都不打。
-        let actions = dec.actions();
-        if actions.is_empty() {
-            return;
-        }
-        // 渲染器那一半：覆盖表（清表 + 逐条写）。改过就重建 —— 规矩同 `set-prop`
-        // （覆盖表是建场景时解析显隐的）。apply 路径上渲染器还没建 ⇒ 这次重建是白送的安全网。
-        if apply_actions_to_renderer(&actions) {
-            self.rebuild_scene();
-        }
-        // 内核自己那一半：**fps 不再从 app 存档恢复**（2026-12-04 单一真源）。
-        let mut actions = actions;
-        let had_fps = actions.iter().any(|a| matches!(a, app_state::Action::SetFps(_)));
-        actions.retain(|a| !matches!(a, app_state::Action::SetFps(_)));
-        if had_fps {
-            println!("[启动恢复] fps 不从 app 存档恢复（单一真源=控制面 set；当前 {} fps）", self.fps);
+        match runtime_props::load_scene_props(&runtime_props::data_dir(), &id) {
+            Ok(props) => {
+                we_scene_render::clear_user_props();
+                for (k, v) in &props {
+                    we_scene_render::set_user_prop(k, v);
+                }
+                // 覆盖表是建场景时解析显隐的 ⇒ 改过就重建（与 set-prop 同规矩）。
+                self.rebuild_scene();
+                println!(
+                    "[启动恢复] 场景={id} 属性={} 条 · 触发={why}",
+                    props.len()
+                );
+            }
+            Err(reason) => {
+                println!("[启动恢复] 场景={id} ⇒ 跳过：{reason} · 触发={why}");
+            }
         }
     }
 
@@ -4712,6 +4702,45 @@ impl Wall {
     fn handle_cmd(&mut self, cmd: serve::Cmd, mut conn: std::os::unix::net::UnixStream) -> bool {
         let (reply, quit) = match cmd {
             serve::Cmd::Status => (self.status_json(), false),
+            serve::Cmd::Hello => (
+                we_protocol::hello_reply(env!("CARGO_PKG_VERSION"), we_protocol::KERNEL_CAPABILITIES),
+                false,
+            ),
+            serve::Cmd::Library { roots } => {
+                let paths = crate::library::normalize_roots(&roots);
+                crate::library::set_runtime_roots(paths.clone());
+                println!("[库目录] 控制面下发 {} 个根目录：{:?}", paths.len(), paths);
+                (
+                    format!(
+                        "{{\"ok\":true,\"roots\":{}}}",
+                        crate::library::roots_json(&paths)
+                    ),
+                    false,
+                )
+            }
+            serve::Cmd::Props { scene } => {
+                match crate::runtime_props::read_scene_props(
+                    &crate::runtime_props::data_dir(),
+                    &scene,
+                ) {
+                    Ok(props) => (
+                        format!(
+                            "{{\"ok\":true,\"scene\":\"{}\",\"props\":{}}}",
+                            serve::jesc(&scene),
+                            crate::runtime_props::props_object_json(&props)
+                        ),
+                        false,
+                    ),
+                    Err(e) => (
+                        format!("{{\"ok\":false,\"error\":\"{}\"}}", serve::jesc(&e)),
+                        false,
+                    ),
+                }
+            }
+            serve::Cmd::Subscribe { .. } => (
+                r#"{"ok":false,"error":"subscribe 由多屏 supervisor 处理"}"#.to_string(),
+                false,
+            ),
             serve::Cmd::Apply { kind, path } => match self.apply_source(&kind, &path) {
                 Ok(()) => (
                     {
@@ -5021,6 +5050,19 @@ impl Wall {
                 }
                 if need_rebuild {
                     self.rebuild_scene();
+                }
+                // 内核自有快照：把当前场景的整套覆盖表落盘（原子写 + flock），
+                // 下次内核重启/重新 apply 时由 `restore_app_state` 恢复。
+                if props_changed {
+                    if let Some(scene_path) = self.scene_path.clone() {
+                        if let Err(e) = runtime_props::record_scene_props_for_path(
+                            &runtime_props::data_dir(),
+                            &scene_path,
+                            &applied,
+                        ) {
+                            eprintln!("[状态] 属性快照落盘失败（scene={scene_path}）：{e}");
+                        }
+                    }
                 }
                 let pairs: Vec<String> = applied
                     .iter()
@@ -7167,31 +7209,6 @@ fn fps_for_wallpaper(dir: &str) -> (u64, &'static str) {
 }
 
 /// 把一次「app 存档恢复」的动作序列里**属于渲染器的那一半真的写下去**（清表 + 逐条写属性），
-/// 返回"覆盖表被动过没有"（动过 ⇒ 调用方必须重建渲染器）。
-/// 抽成自由函数有两个原因：
-/// ① `SetFps` 是**内核自己的字段**（`Wall::fps`），不属于渲染器 ⇒ 由调用方处理；
-/// ② 覆盖表是进程内静态表（不需要 GL / Wayland）⇒ 单测能直接验这一跳。
-/// 语义与 `serve::Cmd::SetProp` 完全一致：`ClearProps` ⇒ 先清空整张表，再逐条写
-/// 界面侧补发也是 `clear=true` 的整套属性，两边口径一样才不会互相踩。
-fn apply_actions_to_renderer(actions: &[app_state::Action]) -> bool {
-    let mut touched = false;
-    for a in actions {
-        match a {
-            app_state::Action::ClearProps => {
-                we_scene_render::clear_user_props();
-                touched = true;
-            }
-            app_state::Action::SetProp(k, v) => {
-                // 内核不认识任何一个属性名，原样搬运（属性定义在壁纸自己的 project.json 里）
-                we_scene_render::set_user_prop(k, v);
-                touched = true;
-            }
-            app_state::Action::SetFps(_) => {}
-        }
-    }
-    touched
-}
-
 fn no_sleep() -> bool {
     std::env::var("WE_NO_SLEEP").is_ok()
 }
@@ -8849,6 +8866,58 @@ mod policy_tests {
     }
 
     #[test]
+    fn parse_hello_command_and_protocol_reply() {
+        let serve::Cmd::Hello = serve::parse(r#"{"cmd":"hello"}"#) else {
+            panic!("hello 应解析成 Cmd::Hello")
+        };
+        let reply = we_protocol::hello_reply("1.2.3", we_protocol::KERNEL_CAPABILITIES);
+        let hello = we_protocol::parse_hello(&reply).expect("hello 回执应可解析");
+        assert_eq!(hello.protocol, we_protocol::PROTOCOL_VERSION);
+        assert_eq!(hello.service, we_protocol::SERVICE_NAME);
+        assert_eq!(hello.version, "1.2.3");
+        assert!(hello.capabilities.iter().any(|c| c == "multi-output"));
+    }
+
+    #[test]
+    fn parse_library_command_and_canonical_broadcast_line() {
+        let serve::Cmd::Library { roots } = serve::parse(
+            r#"{"cmd":"library","roots":["/a","/tmp/x \"q\"","/b"]}"#,
+        ) else {
+            panic!("library 应解析成 Cmd::Library")
+        };
+        assert_eq!(roots, vec!["/a", "/tmp/x \"q\"", "/b"]);
+        let paths = crate::library::normalize_roots(&roots);
+        assert_eq!(
+            crate::library::command_line(&paths),
+            r#"{"cmd":"library","roots":["/a","/tmp/x \"q\"","/b"]}"#
+        );
+        assert_eq!(
+            crate::library::roots_json(&paths),
+            r#"["/a","/tmp/x \"q\"","/b"]"#
+        );
+    }
+
+    #[test]
+    fn parse_props_and_subscribe_commands() {
+        let serve::Cmd::Props { scene } = serve::parse(r#"{"cmd":"props","scene":"2564205376"}"#) else {
+            panic!("props 应解析成 Cmd::Props")
+        };
+        assert_eq!(scene, "2564205376");
+        let serve::Cmd::Subscribe { events } = serve::parse(r#"{"cmd":"subscribe","events":["status"]}"#) else {
+            panic!("subscribe 应解析成 Cmd::Subscribe")
+        };
+        assert_eq!(events, vec!["status"]);
+        let serve::Cmd::Subscribe { events } = serve::parse(r#"{"cmd":"subscribe"}"#) else {
+            panic!("subscribe 默认 status")
+        };
+        assert_eq!(events, vec!["status"]);
+        let serve::Cmd::Subscribe { events } = serve::parse(r#"{"cmd":"subscribe","events":"status"}"#) else {
+            panic!("subscribe 支持字符串简写")
+        };
+        assert_eq!(events, vec!["status"]);
+    }
+
+    #[test]
     fn parse_sound_owner_and_output_audio_commands() {
         let serve::Cmd::SoundOwner { owner } =
             serve::parse(r#"{"cmd":"sound_owner","owner":"DP-1"}"#)
@@ -8921,181 +8990,6 @@ mod policy_tests {
         let p = SleepPolicy::from_legacy("fullscreen", true);
         assert_eq!(p.fullscreen, SaveMode::Pause);
         assert_eq!(p.maximized, SaveMode::Pause);
-    }
-}
-
-#[cfg(test)]
-mod app_state_glue_tests {
-    use super::*;
-
-    /// 属性覆盖表是**进程内全局**（渲染器的静态表）⇒ 本模块里碰它的用例必须串行，
-    /// 否则并行跑的单测会互相踩（表被对方清掉 ⇒ 假红）。
-    static PROPS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn props_guard() -> std::sync::MutexGuard<'static, ()> {
-        PROPS_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// 造一份**真实形状**的 app 存档（内容取自本机 `~/.local/share/wallpaper-hub/*.json`）。
-    fn fixture_dir(tag: &str) -> std::path::PathBuf {
-        let d = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/test-tmp/app-state-glue")
-            .join(tag);
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).expect("建临时目录");
-        std::fs::write(
-            d.join("prop_overrides.json"),
-            r#"{
-  "2564205376": {
-    "nsfwversion": false,
-    "sfwversion": false,
-    "xraysize": 0.5,
-    "xrayversion": true
-  }
-}"#,
-        )
-        .unwrap();
-        std::fs::write(d.join("scene_fps.json"), "{\n  \"2564205376\": 60\n}").unwrap();
-        d
-    }
-
-    /// 「恢复真的写下去了」那一跳：动作序列 → 渲染器的属性覆盖表。
-    /// 覆盖表是**纯进程内静态表**（`we_scene::scene::userprop`），不需要 GL / Wayland
-    /// ⇒ 单测能直接验。语义必须与 `serve::Cmd::SetProp` 一致（先清空、再逐条写）。
-    #[test]
-    fn restore_actions_land_in_the_renderer_prop_table() {
-        let _g = props_guard();
-        use app_state::Action;
-        let actions = vec![
-            Action::ClearProps,
-            Action::SetProp("xrayversion".to_string(), "true".to_string()),
-            Action::SetProp("xraysize".to_string(), "0.5".to_string()),
-            // 内核**不认识**的属性名照样原样搬（本用例造一个从没见过的名字）
-            Action::SetProp("nsfw_wat_".to_string(), "1 0 1".to_string()),
-            Action::SetFps(60), // 这一条不属于渲染器 ⇒ 自由函数必须忽略它
-        ];
-        let touched = apply_actions_to_renderer(&actions);
-        assert!(touched, "清表/写属性 ⇒ 必须报'覆盖表被动过'（调用方据此重建渲染器）");
-        let got: std::collections::BTreeMap<String, String> =
-            we_scene_render::user_props().into_iter().collect();
-        assert_eq!(got.get("xrayversion").map(String::as_str), Some("true"));
-        assert_eq!(got.get("xraysize").map(String::as_str), Some("0.5"));
-        assert_eq!(got.get("nsfw_wat_").map(String::as_str), Some("1 0 1"));
-        assert_eq!(got.len(), 3, "清表后只剩这次恢复写进去的（顺序无关，比较集合）");
-
-        // `ClearProps` 的语义：换场景时上一条的属性必须被清掉（界面侧补发也是 clear=true）
-        apply_actions_to_renderer(&[Action::ClearProps, Action::SetFps(60)]);
-        assert!(
-            we_scene_render::user_props().is_empty(),
-            "只清空不写属性 ⇒ 表里一条不剩"
-        );
-
-        // 只有 fps 动作（存档里这条场景没记过属性？不会——但**语义上**必须一个属性都不碰）
-        we_scene_render::set_user_prop("keep_me", "true");
-        let touched = apply_actions_to_renderer(&[Action::SetFps(30)]);
-        assert!(!touched, "只有 fps 动作 ⇒ 覆盖表没被动过");
-        let got: std::collections::BTreeMap<String, String> =
-            we_scene_render::user_props().into_iter().collect();
-        assert_eq!(got.get("keep_me").map(String::as_str), Some("true"));
-        assert_eq!(got.len(), 1, "不许凭空多出/少掉条目");
-        we_scene_render::clear_user_props(); // 别把表留给同进程里别的用例
-    }
-
-    /// 开关关 ⇒ 内核连存档都不读：决策层必须是 `Off`（零动作），执行那一跳也就不会被调到。
-    /// （"逐字节旧行为"的完整比对在 `app_state::tests` 里，这里只钉住 main.rs 这一侧的接线。）
-    #[test]
-    fn main_side_glue_asks_app_state_and_does_nothing_when_off() {
-        assert_eq!(
-            app_state::decide_in(std::path::Path::new("/nonexistent"), false, "2564205376"),
-            app_state::Decision::Off
-        );
-        // 关的时候 `log_line` 是 None ⇒ main.rs 那条 `if let Some(line)` 不会打印任何东西
-        assert_eq!(
-            app_state::decide_in(std::path::Path::new("/nonexistent"), false, "2564205376")
-                .log_line("内核启动"),
-            None
-        );
-    }
-
-    /// 开关关 ⇒ **运行时状态逐字节不变**（实测，不是推理）。
-    /// 拿内核真正用的那串函数跑一遍（`decide_in` → `log_line` → `actions` 落地，`fps` 用局部变量
-    /// 代表 `Wall::fps`），存档是**真的**写在磁盘上、内容就是这条场景的属性与 fps。开关关时必须：
-    /// 覆盖表哨兵值还在（一条不多一条不少）、fps 还是 drop-in 的那个数、日志一个字不打、
-    /// 动作序列逐字节等于旧内核（空）。对照组（同一条存档、开关开）必须真的改变两样东西。
-    #[test]
-    fn off_switch_leaves_runtime_state_byte_for_byte_unchanged() {
-        let _g = props_guard();
-        let dir = fixture_dir("off_switch_runtime");
-        let scene = "2564205376";
-
-        // 旧内核留下的运行时状态：一张有哨兵的覆盖表 + drop-in 的 WE_SCENE_FPS=60
-        we_scene_render::clear_user_props();
-        we_scene_render::set_user_prop("sentinel_should_survive", "yes");
-        let table_before = we_scene_render::user_props();
-        let fps_before: u64 = 60;
-
-        // 内核那一侧的执行序（与 `Wall::restore_app_state` 逐行同构）——
-        let mut fps = fps_before;
-        let mut printed: Vec<String> = Vec::new();
-        let dec = app_state::decide_in(&dir, false, scene);
-        if let Some(line) = dec.log_line("apply scene /x/2564205376") {
-            printed.push(line);
-        }
-        let actions = dec.actions();
-        if apply_actions_to_renderer(&actions) {
-            panic!("开关关：覆盖表不该被动过");
-        }
-        for a in &actions {
-            if let app_state::Action::SetFps(f) = a {
-                fps = *f;
-            }
-        }
-
-        assert_eq!(
-            we_scene_render::user_props(),
-            table_before,
-            "开关关：覆盖表必须逐条不变（哨兵还在、没被清、没被写）"
-        );
-        assert_eq!(fps, fps_before, "开关关：fps 必须还是 drop-in 的 60");
-        assert!(printed.is_empty(), "开关关：一个字都不许打（旧内核 stdout 就是这样）");
-        assert_eq!(
-            app_state::actions_bytes(&actions),
-            "",
-            "开关关：动作序列必须逐字节等于旧内核（空）"
-        );
-
-        // 对照组：同一条存档、开关开 ⇒ 两样都必须真的变 ——
-        we_scene_render::clear_user_props();
-        we_scene_render::set_user_prop("sentinel_should_survive", "yes");
-        let dec_on = app_state::decide_in(&dir, true, scene);
-        assert!(
-            matches!(dec_on, app_state::Decision::Apply(_)),
-            "开的时候必须真的恢复：{dec_on:?}"
-        );
-        let printed_on = dec_on.log_line("apply scene /x/2564205376");
-        let actions_on = dec_on.actions();
-        if apply_actions_to_renderer(&actions_on) {
-            // 与内核一致：覆盖表动过 ⇒ 重建渲染器（这里没法建，只记下事实）
-        }
-        for a in &actions_on {
-            if let app_state::Action::SetFps(f) = a {
-                fps = *f;
-            }
-        }
-        let table_on = we_scene_render::user_props();
-        assert_ne!(table_on, table_before, "开的时候覆盖表必须真的变（否则比对是空对空）");
-        assert!(
-            !table_on.iter().any(|(k, _)| k == "sentinel_should_survive"),
-            "清表语义：上一条场景/哨兵不许残留"
-        );
-        assert_eq!(table_on.len(), 4, "只该有这条场景的 4 条属性");
-        assert_eq!(fps, 60, "fps 按存档恢复成 60");
-        let line = printed_on.expect("开的时候必须留一行证据");
-        assert!(
-            line.contains("场景=2564205376 属性=4 条 fps=60（来源=app 存档）"),
-            "证据行的格式与需求给的一致：{line}"
-        );
-        we_scene_render::clear_user_props();
     }
 }
 

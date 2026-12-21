@@ -671,7 +671,7 @@ pub enum Message {
     WindowDestroyed(window::Id),
     /// 托盘「显示主窗口」（或左键点托盘图标）
     ShowWindow,
-    /// 托盘「退出」：唯一退出口（先停内核，再退事件循环）
+    /// 托盘「退出」：唯一退出口（退出界面；内核服务继续独立运行）
     Quit,
     /// SIGTERM / SIGINT：与托盘「退出」走**同一条** `quit`
     Signal(String),
@@ -1743,6 +1743,8 @@ impl cosmic::Application for AppModel {
                 Message::UpdateConfig(update.config)
             }),
             native::subscription(),
+            // 内核状态事件流（订阅 `status`；不支持 subscribe 的旧内核由 3 秒轮询兜底）
+            native::event_subscription(),
             // Steam 扫码登录/下载事件 → UI
             steam::subscription(),
             // 窗口尺寸：方块缩略图按它自动决定每行放几个。
@@ -1832,7 +1834,7 @@ impl cosmic::Application for AppModel {
             Message::WinEvent(s) => eprintln!("[win-event] {s}"),
             Message::Pointer(s) => eprintln!("[pointer] {s}"),
 
-            // ── 生命周期：启动即起内核（后台线程，UI 不卡）────────────────────
+            // ── 生命周期：确保内核服务可连（纯客户端；退出界面不停内核）──────────
             Message::KernelBoot => {
                 self.kernel_boot = KernelBoot::Starting;
                 eprintln!("[kernel] 启动：确保内核服务在跑（后台线程，最多等 12 秒 socket）");
@@ -2008,6 +2010,10 @@ impl cosmic::Application for AppModel {
                 // 界面侧的改动是即时下发的，所以只在还没同步过时补，不每 3 秒重发一遍。
                 match self.native.is_some() {
                     true if !self.perf_synced => {
+                        // 本地壁纸库根目录：不再由界面直接写内核状态文件，改为控制面 API；
+                        // 内核持久化 `library_dirs` 并广播给各屏 worker。每次重连都补发一次。
+                        let library_roots = library::roots(&self.config.library_dirs);
+                        let _ = native::request_async(native::cmd_set_library(&library_roots));
                         // 帧率按**这条场景**算（逐场景表 → 默认 60），再不是一把全局的尺；
                         // 日志里会写明来源。三项（尺寸/特效/睡眠）仍是全局偏好。
                         // 多屏：逐屏按该屏正在播的壁纸下发（不同屏幕可以播不同壁纸/帧率）。
@@ -2205,7 +2211,7 @@ impl cosmic::Application for AppModel {
                 // **只给"用户动作"的回执留提示**：`status` 是每 3 秒一次的轮询，
                 // 给它写提示会让角落那行永远挂着"status 成功" ✗。文案也不带「内核:」前缀。
                 // 音频那两条上面已经写过提示了，这里跳过（否则会被覆成干巴巴的"audio 成功"）。
-                if cmd != "status" && cmd != "audio" {
+                if cmd != "status" && cmd != "audio" && cmd != "library" {
                     self.native_note = Some(match (ok, cmd.as_str()) {
                         (true, "set") => match &self.kernel_perf {
                             Some((fps, scale, effects, sleep)) => {
@@ -3865,8 +3871,8 @@ impl cosmic::Application for AppModel {
     }
 }
 
-/// 最后一道闸：事件循环以**任何**方式结束（托盘退出 / 信号 / 意外返回）时，
-/// 内核都由这里收尾。`kernel::shutdown` 幂等，且只停"本次由我们启动的"。
+/// 最后一道闸：事件循环以**任何**方式结束（托盘退出 / 信号 / 意外返回）时
+/// 收尾界面自己的资源。内核服务独立运行，`kernel::shutdown` 只会记一行日志、不会停内核。
 impl Drop for AppModel {
     fn drop(&mut self) {
         kernel::shutdown();
@@ -4069,19 +4075,16 @@ impl AppModel {
 
     /// **唯一**的退出路径：托盘「退出」、SIGTERM、SIGINT 都走到这里。
     ///
-    /// 顺序是硬要求：**先把内核收尾，再退事件循环**。反过来的话进程先没了，
-    /// 内核就成了没人管的孤儿（systemd 不会因此停它，它只会在会话里一直渲染）。
-    ///
-    /// `kernel::shutdown` 自己只停"本次由本程序启动的"内核，并且幂等 ——
-    /// `Drop`/`main` 里再调也不会重复 stop。
+    /// 纯客户端语义：退出界面只收尾界面自己的托盘/单实例 socket；内核服务由
+    /// systemd/宿主独立托管，壁纸继续显示（`kernel::shutdown` 幂等且只记日志）。
     fn quit(&mut self) -> Task<cosmic::Action<Message>> {
-        eprintln!("[quit] 退出程序：先停内核（UI 是内核属主），再退出事件循环");
+        eprintln!("[quit] 退出界面（内核服务独立运行，壁纸保持显示）");
         kernel::shutdown();
         // 托盘图标先摘掉：进程还要退一小会儿，别在面板上留个点不动的死图标。
         tray::shutdown();
         // 单实例 socket 也摘掉：下次启动是干净的；留着也能被认成死文件接管。
         single::cleanup();
-        // 收尾已经**同步**做完了（内核 stop 返回、托盘 shutdown 请求发出）。
+        // 收尾已经**同步**做完了（托盘 shutdown 请求发出、单实例 socket 清理）。
         // 这里直接结束进程：`iced::exit` 的 Exit 动作在这个 libcosmic 版本里
         // 实测只把内核停了、事件循环还挂在最小化的窗口上（进程不退）—— 退出必须
         // 是确定性的，不能赌事件循环。退出码 0（unit 里 SuccessExitStatus=0）。
@@ -4598,14 +4601,13 @@ impl AppModel {
         }
     }
 
-    /// 把**有效的**库根目录写进状态文件 `$XDG_DATA_HOME/wallpaper-hub/library_dirs`
-    /// （`wp::library`）：常驻内核按 id 找目录时读同一份 ⇒ 界面里换了目录之后
-    /// 内核**不用重启**也能找到新位置。写失败只是回到"内核只认自己的那几处"，不影响界面。
+    /// 把**有效的**库根目录通过控制面 API 下发给内核（`library` 命令）：
+    /// 内核负责持久化 `library_dirs` 并广播给各屏 worker ⇒ 界面里换了目录之后
+    /// 内核**不用重启**也能找到新位置。内核还没连上时 `request_async` 返回 false，
+    /// 首次连上后的启动同步会补发一次（见 `Message::NativeStatus` 的 `perf_synced` 分支）。
     fn sync_library_roots(&self) {
         let roots = library::roots(&self.config.library_dirs);
-        if let Err(e) = library::write_state(&roots) {
-            eprintln!("[库目录] 写不进 {}（{e}），内核将只用自己的默认根目录", library::state_file().display());
-        }
+        let _ = native::request_async(native::cmd_set_library(&roots));
     }
 
     /// 用一份列表填界面；顺带累积"见过的类型/标签"，供筛选按钮用（不受当前筛选影响）。
@@ -6497,78 +6499,14 @@ impl AppModel {
 
 }
 
-/// 自研内核二进制（方案 B 的产物）。
-/// 优先用**装好的** `~/.local/bin/we-native`；没有就退回源码目录里的 release 产物（开发时方便）。
-fn native_kernel_binary() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/dev".into());
-    let installed = std::path::PathBuf::from(&home).join(".local/bin/we-native");
-    if installed.exists() {
-        return installed;
-    }
-    std::path::PathBuf::from(home)
-        .join("Projects/wallpaper-hub/spikes/003-native-layer-shell/target/release/we-native")
-}
-
-fn native_running() -> bool {
-    std::process::Command::new("pgrep")
-        .args(["-x", "we-native"])
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
-}
-
-/// 起自研内核（常驻；**懒创建表面**，没被 apply 之前不占背景层）
-fn spawn_native_kernel() -> Result<String, String> {
-    if native_running() {
-        return Ok("自研内核已在运行".into());
-    }
-    let bin = native_kernel_binary();
-    if !bin.exists() {
-        return Err(format!(
-            "找不到自研内核：{}（先在 spike 目录 cargo build --release）",
-            bin.display()
-        ));
-    }
-    let child = std::process::Command::new(&bin)
-        .arg("--serve")
-        .arg(native::sock_path())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("起自研内核失败: {e}"))?;
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    Ok(format!("已切到自研内核（pid {}）", child.id()))
-}
-
-/// 确认自研内核在跑（waywallen 已彻底移除，不再需要"先停对方"这一步）。
-///
-/// 界面里现在没有直接调用它 —— 内核由 systemd 服务托管。保留是因为它仍是"确保后端可用"的
-/// 正确动作，将来做命令行/自检要用。
-#[allow(dead_code)]
-fn switch_to_native() -> Result<String, String> {
-    spawn_native_kernel()
-}
-
-/// 重启自研内核服务。
+/// 重启自研内核。
 ///
 /// 为什么需要它：会话锁屏时 layer surface 会被销毁，而内核**不会重建自己的 surface**，于是变成
 /// 「进程活着、socket 活着、帧也照收，但屏幕上什么都没有」的僵尸状态 —— 表现为：渲染器在跑、
-/// `apply` 也成功，可桌面上看不出任何变化。重启内核服务即可恢复。
-/// 内核现在由 systemd 用户服务托管（`wallpaper-native-kernel`），直接 restart 服务即可。
+/// `apply` 也成功，可桌面上看不出任何变化。重启内核即可恢复。
+/// 重启 systemd 用户服务（纯客户端请求服务管理器）。
 fn restart_native_kernel() -> Result<String, String> {
-    let out = std::process::Command::new("systemctl")
-        .args(["--user", "restart", "wallpaper-native-kernel"])
-        .output()
-        .map_err(|e| format!("调用 systemctl 失败: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "重启内核服务失败：{}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    Ok("已重启自研内核服务".into())
+    crate::kernel::restart().map(|_| "已重启内核服务".into())
 }
 
 // （原来这里还有 switch_to_waywallen —— waywallen 后端已整体移除，函数一并删掉。）

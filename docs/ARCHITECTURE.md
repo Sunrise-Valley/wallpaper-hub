@@ -23,7 +23,7 @@ layer, no embedded browser.
  │   · all state changes go out as control-plane commands                 │
  └───────────────────────────────┬────────────────────────────────────────┘
                                  │  unix stream socket
-                                 │  $XDG_RUNTIME_DIR/we-native.sock
+                                 │  $XDG_RUNTIME_DIR/wallpaper-hub/kernel.sock
                                  │  request:  one JSON object + "\n"
                                  │  response: one JSON object + "\n"
  ┌───────────────────────────────▼────────────────────────────────────────┐
@@ -57,10 +57,24 @@ layer, no embedded browser.
                           compositor → display
 ```
 
-The UI never talks to GL or Wayland directly. The kernel never parses `scene.pkg`
-itself — it hands the wallpaper directory to the renderer. The renderer knows nothing
-about surfaces; it draws into whatever FBO / dmabuf it is given. That split is what makes
-the offline single-frame CLI possible: same renderer, same scene, no compositor.
+The UI never talks to GL or the wallpaper layer directly. The kernel never parses
+`scene.pkg` itself — it hands the wallpaper directory to the renderer. The renderer knows
+nothing about surfaces; it draws into whatever FBO / dmabuf it is given. That split is
+what makes the offline single-frame CLI possible: same renderer, same scene, no
+compositor.
+
+The UI is a **pure client** of the kernel service. The kernel runs as the independent
+user service `wallpaper-native-kernel.service` (it starts with the graphical session and
+keeps running when the UI exits); all privileged Wayland protocols, media decoding and
+audio stay in that host service.
+
+Two dependency-free shared crates sit underneath these blocks:
+
+* `we-core` — XDG paths, library-root resolution, Steam library/VDF parsing and
+  Wallpaper Engine asset discovery. The UI, kernel and renderer re-export the same rules
+  instead of keeping mirrored copies.
+* `we-protocol` — wire protocol version/service constants, `hello` handshake, JSON scalar
+  helpers and the event-envelope format shared by both ends of the control plane.
 
 ---
 
@@ -69,12 +83,20 @@ the offline single-frame CLI possible: same renderer, same scene, no compositor.
 A line-oriented JSON protocol over a Unix stream socket. One request object per line, one
 response object per line, no framing beyond the newline. The parser is deliberately
 tolerant (it reads the fields it needs and ignores the rest) so that an older UI and a
-newer kernel can still talk.
+newer kernel can still talk. Protocol versioning and the shared JSON helpers live in
+`we-protocol`; `hello` lets a client discover the protocol version and capabilities of
+the running kernel without breaking older kernels (they answer unknown-command error).
+Event envelopes (`{"protocol":1,"event":"…","seq":N,"data":…}`) are defined there for the
+future subscribe/push event stream.
 
 Requests:
 
 | Request | Meaning |
 |---|---|
+| `{"cmd":"hello"}` | protocol handshake: replies `ok`, `service`, `protocol` (currently 1), `version`, `capabilities`; advertised by both the supervisor and workers |
+| `{"cmd":"library","roots":["/a","/b"]}` | runtime library roots: supervisor persists them to `library_dirs` and broadcasts them to every worker (replayed to new workers before `apply`) |
+| `{"cmd":"props","scene":"<id>"}` | read one scene's kernel-owned property snapshot: replies `ok`, `scene`, `props` |
+| `{"cmd":"subscribe","events":["status"]}` | event stream (supervisor only): replies `ok/protocol/events/interval_ms`, then pushes `{"protocol":1,"event":"status","seq":N,"data":{…status…}}` lines about once per second until the client closes |
 | `{"cmd":"status"}` | report what is playing, frame counts, cpu, rss |
 | `{"cmd":"apply","kind":"scene\|video\|image","path":"<dir, file or wallpaper id>","outputs":["DP-1"]}` | load and play; `output`/`outputs` omitted or `"all"` = all screens (copy/default), a name/list = only those screens |
 | `{"cmd":"pause"}` / `{"cmd":"resume"}` | user pause, independent of occlusion |
@@ -103,6 +125,13 @@ A status reply looks like:
 `suppressed` means "the renderer is stopped because the output is covered", `user_paused`
 means "the user asked for a pause". They are separate so the UI can show the right thing
 and so resuming after a fullscreen window closes never overrides a user pause.
+
+For push updates the supervisor implements `subscribe`: after a one-line acknowledgment it
+emits versioned event envelopes (`event_line` / `parse_event_header` / `event_data` in
+`we-protocol`) on a dedicated writer thread per subscriber, so a slow client can never
+block the main loop. The Hub subscribes to `status` events and feeds them through the same
+`NativeStatus` path as the 3-second polling fallback; older kernels that reject
+`subscribe` keep working via polling.
 
 With the multi-screen supervisor, the top-level status fields summarize the primary /
 playing screen for backward compatibility, while `screens` lists every connected output
@@ -308,21 +337,40 @@ Fault injection flags (`--debug-stall-ms`, `--debug-stall-count`,
 `--debug-kill-wayland-ms`, `--debug-drop-surface-ms`) exist so these paths can be
 exercised on purpose. They are inert unless passed.
 
-### 4.5 App state restore
+### 4.5 Kernel-owned runtime state
 
-The kernel is deliberately stateless: the UI decides, the kernel executes. The one
-exception is a single "last applied" record so a restarted service does not leave the
-desktop empty. Per-wallpaper property overrides and per-scene frame rates live in the UI's
-config and are re-sent when the UI reconnects — the kernel does not remember preferences.
-That record stores a path, so it goes through the same id fallback as `apply` (4.6): a
-wallpaper that was moved to another library root is found again instead of the desktop
-coming up empty.
+The kernel is the owner of runtime playback state; the UI is a client and no longer writes
+kernel state files directly. State crosses the boundary only through control-plane APIs:
+
+* **Last applied**: `screen_assignments.json` in the supervisor (migrated from the legacy
+  `last-applied` record) remembers the default wallpaper and per-output bindings so a
+  restarted service does not leave the desktop empty. Paths go through the same id fallback
+  as `apply` (4.6), so a wallpaper moved to another library root is found again.
+* **Library roots**: the UI sends effective roots with `{"cmd":"library","roots":[...]}`.
+  The supervisor persists them to `library_dirs` and broadcasts them to workers; workers
+  keep them in memory for id lookup and replay the latest command when spawning a new
+  worker. Environment variables and the file itself remain supported as fallbacks/overrides.
+* **Per-scene property overrides**: `set-prop` updates the renderer table and the kernel
+  records the resulting full table for the current scene id in
+  `kernel_scene_props.json` (advisory `flock` + temp-file/rename so multiple output workers
+  cannot corrupt it). On kernel start and after each successful scene `apply`, the kernel
+  restores that scene's snapshot before building the renderer. The legacy UI file
+  `prop_overrides.json` is read only once to migrate when the kernel file does not exist.
+* **Frame rate** is not restored from any kernel archive: it is applied only through the
+  control-plane `set` command (the supervisor persists screen state separately). The legacy
+  `scene_fps.json` is no longer read by the kernel; the UI re-sends per-scene fps on connect.
+* **State queries and events**: `props` exposes the kernel snapshot for a scene without
+  touching the live renderer table, and `subscribe` streams `status` event envelopes at
+  about 1 Hz (with polling as the compatibility fallback). `hello` advertises the
+  `scene-props` and `events` capabilities.
+
+`WE_RESTORE_APP_STATE=0` still disables property-snapshot restoration at startup / apply.
 
 ### 4.6 Library roots (where the wallpapers come from)
 
-Both the UI and the kernel resolve wallpapers through the same list of **library roots**
-(`crates/wallpaper-hub/src/wp/library.rs`, mirrored in `crates/we-native/src/library.rs`
-because the kernel cannot depend on cosmic-config):
+Both the UI and the kernel resolve wallpapers through the same list of **library roots**,
+implemented once in `we-core::library` and re-exported by both crates (so the rules can
+never drift even though the kernel does not depend on cosmic-config):
 
 | Source | Default |
 |---|---|
@@ -332,10 +380,13 @@ because the kernel cannot depend on cosmic-config):
 A root contains one directory per wallpaper (`<root>/<id>/` with `project.json` +
 `scene.pkg`, or `<root>/<any name>/` — the display name comes from `project.json`). A root
 that is itself a project also counts as one wallpaper. Roots are resolved as:
-`WPHUB_LIBRARY_DIRS` (env, colon-separated) → the UI's `library_dirs` config list →
-`$XDG_DATA_HOME/wallpaper-hub/library_dirs` → the default roots. The UI writes that state
-file (UI roots *and* the optional Steam roots) and the kernel re-reads it on every `apply`,
-so changing the roots never needs a kernel restart.
+`WPHUB_LIBRARY_DIRS` (env, colon-separated) → the legacy `WE_WORKSHOP_DIR` → the UI's
+`library_dirs` config list → `$XDG_DATA_HOME/wallpaper-hub/library_dirs` → the default roots.
+The UI computes the effective list (user roots *and* optional Steam roots) and sends it via
+the `library` control command; the kernel supervisor persists `library_dirs`, keeps the list
+as runtime roots, and broadcasts it to workers (replayed before `apply` on new workers), so
+changing roots never needs a kernel restart. The kernel does not write that file from
+workers; only the supervisor updates it on the API call.
 
 The `library_dirs` file from older versions usually starts with `~/Templates`; on first
 read the new default is prepended and the old root kept as a secondary entry, so upgrading
@@ -352,12 +403,15 @@ Steam tree. The same fallback is applied to `~/.cache/wallpaper-hub/last-applied
 
 | Path | Owner | Contents |
 |---|---|---|
-| `$XDG_CONFIG_HOME/cosmic/io.github.sunrise_valley.wallpaper_hub/v1/` | UI | settings, per-scene fps table, per-wallpaper colour and property overrides |
+| `$XDG_CONFIG_HOME/cosmic/io.github.sunrise_valley.wallpaper_hub/v1/` | UI | settings, per-scene fps table, per-wallpaper colour |
 | `$XDG_CACHE_HOME/wallpaper-hub/` (default `~/.cache/wallpaper-hub/`) | UI | workshop metadata cache, promo image cache, thumbnails |
 | `$XDG_CACHE_HOME/wallpaper-hub/last-applied` | kernel | legacy single-screen "restore this after restart" record (migrated to `screen_assignments.json`'s `default`) |
 | `$XDG_DATA_HOME/wallpaper-hub/screen_assignments.json` | supervisor | default wallpaper + per-output overrides (`screens` map keyed by connector name) |
-| `$XDG_DATA_HOME/wallpaper-hub/library_dirs` (default `~/.local/share/wallpaper-hub/library_dirs`) | UI writes, kernel reads | the effective library roots, one per line |
-| `$XDG_RUNTIME_DIR/we-native.sock` | kernel | control socket |
+| `$XDG_DATA_HOME/wallpaper-hub/library_dirs` (default `~/.local/share/wallpaper-hub/library_dirs`) | supervisor (via `library` API) | effective library roots persisted by the kernel, one per line |
+| `$XDG_DATA_HOME/wallpaper-hub/kernel_scene_props.json` | kernel | kernel-owned per-scene property override snapshot (atomic writes + `flock`) |
+| `$XDG_DATA_HOME/wallpaper-hub/prop_overrides.json` | UI (legacy) | old UI property archive; migrated once into `kernel_scene_props.json` when that file is missing |
+| `$XDG_DATA_HOME/wallpaper-hub/scene_fps.json` | UI (legacy) | obsolete per-scene fps archive; no longer read by the kernel |
+| `$XDG_RUNTIME_DIR/wallpaper-hub/kernel.sock` | kernel | control socket (legacy clients also recognize `$XDG_RUNTIME_DIR/we-native.sock`) |
 
 On upgrade, known files from the old hardcoded `~/.local/share/wallpaper-hub` directory
 (and the old cosmic config ID) are copied into the XDG locations when `XDG_DATA_HOME` /

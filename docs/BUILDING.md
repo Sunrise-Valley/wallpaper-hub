@@ -58,11 +58,16 @@ install packages system-wide.
 Each crate is standalone (own `Cargo.lock`), so pick the one you need:
 
 ```sh
+cargo build --release --manifest-path crates/we-core/Cargo.toml           # shared paths/library/Steam rules (no deps)
+cargo build --release --manifest-path crates/we-protocol/Cargo.toml       # control-plane protocol helpers (no deps)
 cargo build --release --manifest-path crates/we-scene/Cargo.toml          # parser, no system deps
 cargo build --release --manifest-path crates/we-scene-render/Cargo.toml   # renderer + offline CLI
 cargo build --release --manifest-path crates/we-native/Cargo.toml         # kernel
 cargo build --release --manifest-path crates/wallpaper-hub/Cargo.toml     # COSMIC app (libcosmic from git)
 ```
+
+`we-core` and `we-protocol` are shared path crates: they have no external
+dependencies and are built automatically as dependencies of the higher crates.
 
 The first `wallpaper-hub` build fetches `libcosmic` from git; everything else comes from
 crates.io. For an offline build you need a populated cargo cache:
@@ -71,8 +76,8 @@ crates.io. For an offline build you need a populated cargo cache:
 cargo build --offline --manifest-path crates/we-native/Cargo.toml
 ```
 
-`cargo check --offline` passes for all four crates when the dependency cache is already
-populated: `we-scene`, `we-scene-render` and `we-native` need only crates.io packages;
+`cargo check --offline` passes for all six crates when the dependency cache is already
+populated: `we-core`, `we-protocol`, `we-scene`, `we-scene-render` and `we-native` need only crates.io packages;
 `wallpaper-hub` additionally needs the `libcosmic` git dependency in `~/.cargo/git` (or a
 `[patch]` pointing at a local checkout). On a cold machine the first build needs network
 access for that git dependency.
@@ -96,7 +101,7 @@ shown above; there is no workspace-level `Cargo.toml` that would unify them.
 
 ```sh
 export WE_FFMPEG=/usr/bin/ffmpeg          # only needed if ffmpeg is not on PATH
-crates/we-native/target/release/we-native --serve "$XDG_RUNTIME_DIR/we-native.sock"
+crates/we-native/target/release/we-native --serve "$XDG_RUNTIME_DIR/wallpaper-hub/kernel.sock"
 
 # in another terminal
 ./scripts/we-ctl status
@@ -162,9 +167,10 @@ subsystem you think is misbehaving.
 The Debian package installs both user units under
 `/usr/lib/systemd/user/`:
 
-- `wallpaper-native-kernel.service` — the layer-shell kernel;
-- `wallpaper-hub.service` — the UI. It starts the kernel on launch and stops it on
-  tray → Quit.
+- `wallpaper-native-kernel.service` — the independent layer-shell kernel service
+  (starts with the graphical session and keeps running when the UI exits);
+- `wallpaper-hub.service` — the UI, a pure control-plane client (pulls the kernel unit
+  in via `Wants=`, but never stops it on quit).
 
 For a source build, either run the binaries in a terminal as shown above, or copy the
 units and adjust `ExecStart=` to the absolute path of your binaries:
@@ -175,7 +181,7 @@ cp packaging/systemd/wallpaper-hub.service \
    packaging/systemd/wallpaper-native-kernel.service ~/.config/systemd/user/
 # edit ExecStart= in both files to point at your target/release binaries
 systemctl --user daemon-reload
-systemctl --user enable --now wallpaper-hub.service
+systemctl --user enable --now wallpaper-native-kernel.service wallpaper-hub.service
 ```
 
 ---
@@ -183,7 +189,7 @@ systemctl --user enable --now wallpaper-hub.service
 ## Tests
 
 ```sh
-for c in we-scene we-scene-render we-native wallpaper-hub; do
+for c in we-core we-protocol we-scene we-scene-render we-native wallpaper-hub; do
     cargo test --locked --manifest-path crates/$c/Cargo.toml
 done
 ```

@@ -770,7 +770,11 @@ pub fn analyze_pcm_bytes(bytes: &[u8], dt: Option<f32>) -> Result<Vec<Spectrum>,
 
 /// 默认采集设备：`pactl` 查默认 sink 的 `.monitor`；查不到就退回 `@DEFAULT_MONITOR@`。
 pub fn default_monitor_device() -> String {
-    if let Ok(out) = std::process::Command::new("pactl").arg("info").output() {
+    if let Ok(out) = std::process::Command::new("pactl")
+        .arg("info")
+        .env("LC_ALL", "C")
+        .output()
+    {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in text.lines() {
             if let Some(sink) = line.strip_prefix("Default Sink:") {
@@ -871,6 +875,7 @@ fn capture_loop(device: &str, generation: u64) {
     let mut backoff_ms = 200u64;
     while active() {
         let mut cmd = std::process::Command::new("parec");
+        cmd.env("LC_ALL", "C");
         cmd.arg("--device")
             .arg(device)
             .arg("--format=float32le")
@@ -878,6 +883,8 @@ fn capture_loop(device: &str, generation: u64) {
             .arg(SAMPLE_RATE.to_string())
             .arg("--channels")
             .arg(CHANNELS.to_string())
+            // 默认缓冲延迟可达 ~2s（频谱/粒子响应迟滞）；50ms 足够稳又不影响同步。
+            .arg("--latency-msec=50")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());

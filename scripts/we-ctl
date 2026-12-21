@@ -27,9 +27,10 @@
   ./we-ctl set time_scale=1.5 volume=40   # 播放速度（0.25~3.0×，只乘场景时间）/ 壁纸音频音量（0~100%，场景配乐与视频音轨，只改内核自己那条流）
   ./we-ctl set-prop name=value [name=value ...] [--clear] # 用户属性覆盖（壁纸参数页同一张表）
   ./we-ctl set-prop theme=1 --outputs HDMI-A-1,DP-1     # 多屏定向下发属性
-  ./we-ctl --socket /run/user/1000/we-native.sock status     # 指定 socket
+  ./we-ctl props <scene-id>                             # 读取内核自有的逐场景属性快照（只读）
+  ./we-ctl --socket /run/user/1000/wallpaper-hub/kernel.sock status     # 指定 socket
 
-默认 socket: $XDG_RUNTIME_DIR/we-native.sock
+默认 socket: $XDG_RUNTIME_DIR/wallpaper-hub/kernel.sock（旧版 $XDG_RUNTIME_DIR/we-native.sock 自动兼容）
 
 多屏目标（只适用于 apply-* / set / set-prop / mouse / unassign / span）:
   --output <屏幕>       只针对一块屏幕（连接器名，如 HDMI-A-1 / DP-1；从 `we-ctl status`
@@ -65,8 +66,11 @@ import os
 import socket
 import sys
 
-DEFAULT_SOCK = os.path.join(
-    os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "we-native.sock"
+_RUNTIME = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+_NEW_SOCK = os.path.join(_RUNTIME, "wallpaper-hub", "kernel.sock")
+_OLD_SOCK = os.path.join(_RUNTIME, "we-native.sock")
+DEFAULT_SOCK = (
+    _OLD_SOCK if os.path.exists(_OLD_SOCK) and not os.path.exists(_NEW_SOCK) else _NEW_SOCK
 )
 
 
@@ -117,6 +121,7 @@ ALL_COMMANDS = TARGETABLE_COMMANDS | {
     "quit",
     "audio",
     "dump",
+    "props",
 }
 
 
@@ -281,6 +286,11 @@ def main(argv: list[str]) -> int:
             return 2
     elif cmd in ("pause", "resume", "quit"):
         req = {"cmd": cmd}
+    elif cmd == "props":
+        if len(args) != 2 or not args[1].strip():
+            print("用法: we-ctl props <scene-id>", file=sys.stderr)
+            return 2
+        req = {"cmd": "props", "scene": args[1]}
     elif cmd == "audio":
         # 音频频谱通道（粒子音频响应）：on/off/source/bands + sink 选择/枚举
         #   source: monitor（默认，抓 sink 回环）| own（只采壁纸自己的音轨）| static（静态频谱，测试用）
@@ -483,7 +493,7 @@ def main(argv: list[str]) -> int:
         return 2
 
     if not os.path.exists(sock_path):
-        print(f"找不到内核 socket：{sock_path}（内核要先 --serve 起来）", file=sys.stderr)
+        print(f"找不到内核 socket：{sock_path}（宿主内核服务要先启动：systemctl --user enable --now wallpaper-native-kernel.service）", file=sys.stderr)
         return 3
     try:
         res = send(sock_path, req)

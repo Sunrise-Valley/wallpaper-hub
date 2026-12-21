@@ -20,7 +20,68 @@
 //! `pactl load-module module-combine-sink` 自己合成一路 —— 两者都不该由内核偷偷做。
 //! 所以 `sink=all` **如实报不支持**，不假装成功。
 
+use std::path::Path;
 use std::process::Command;
+
+/// 带稳定英文输出的音频 CLI 命令。
+///
+/// 某些运行环境的 `pactl`/`parec` 会带 zh_CN 等翻译，解析器依赖 `Sink #` /
+/// `Name:` / `Volume:` 等英文字段；统一 `LC_ALL=C`，与系统语言无关。
+pub fn tool_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env("LC_ALL", "C");
+    cmd
+}
+
+/// 播放器可执行文件名（错误信息/日志用）。
+pub fn file_player_name() -> &'static str {
+    "pw-play"
+}
+
+/// 原始 PCM 播放器可执行文件名（错误信息/日志用）。
+pub fn raw_player_name() -> &'static str {
+    "pw-cat"
+}
+
+fn add_stream_props_pw(cmd: &mut Command, tag: &str, pid: u32) {
+    cmd.arg("-P")
+        .arg(format!("application.name={}", APP_NAME))
+        .arg("-P")
+        .arg(format!("{}={tag}", STREAM_TAG_KEY))
+        .arg("-P")
+        .arg(format!("application.process.id={pid}"));
+}
+
+/// 文件播放器命令（场景配乐直接播放文件）。
+pub fn file_player_command(file: &Path, volume: f32, tag: &str, pid: u32) -> Command {
+    let vol = volume.clamp(0.0, 1.0);
+    let mut cmd = Command::new("pw-play");
+    cmd.arg("--volume").arg(format!("{vol:.3}"));
+    add_stream_props_pw(&mut cmd, tag, pid);
+    cmd.arg(file);
+    cmd
+}
+
+/// 原始 PCM（48kHz 立体声 f32le 经 stdin）播放器命令。
+pub fn raw_player_command(volume: f32, tag: &str, pid: u32) -> Command {
+    let vol = volume.clamp(0.0, 1.0);
+    let mut cmd = Command::new("pw-cat");
+    cmd.args([
+        "--playback",
+        "--raw",
+        "--rate",
+        "48000",
+        "--channels",
+        "2",
+        "--format",
+        "f32",
+    ])
+    .arg("--volume")
+    .arg(format!("{vol:.3}"));
+    add_stream_props_pw(&mut cmd, tag, pid);
+    cmd.arg("-");
+    cmd
+}
 
 /// 一个可用 sink（人类可读描述来自 `pactl list sinks` 的 `Description:` 行）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,7 +255,7 @@ pub fn parse_default_sink(text: &str) -> Option<String> {
 
 /// 查系统当前默认 sink（`pactl info`）。拿不到 ⇒ `None`（不是错误：调用方会退回 `@DEFAULT_MONITOR@`）。
 pub fn default_sink() -> Option<String> {
-    let out = Command::new("pactl").args(["info"]).output().ok()?;
+    let out = tool_command("pactl").args(["info"]).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -322,7 +383,7 @@ pub fn parse_stream_inputs(text: &str) -> Vec<StreamInput> {
 
 /// 跑一次 `pactl list sink-inputs` 并解析。pactl 不在 / 报错 ⇒ 空表（调用方如实报"没找到"）。
 pub fn list_stream_inputs() -> Vec<StreamInput> {
-    match Command::new("pactl").args(["list", "sink-inputs"]).output() {
+    match tool_command("pactl").args(["list", "sink-inputs"]).output() {
         Ok(o) if o.status.success() => parse_stream_inputs(&String::from_utf8_lossy(&o.stdout)),
         _ => Vec::new(),
     }
@@ -390,23 +451,38 @@ pub fn set_stream_volume_until(
             "找不到我们的播放流（{STREAM_TAG_KEY}={tag}）：壁纸没在放音频，或 pactl 不在"
         ));
     };
-    let out = Command::new("pactl")
-        .args([
-            "set-sink-input-volume",
-            &s.index.to_string(),
-            &format!("{pct:.0}%"),
-        ])
-        .output()
-        .map_err(|e| format!("pactl 起不来：{e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "pactl set-sink-input-volume {} {pct:.0}% 失败：{}",
-            s.index,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+    // Set and verify. PipeWire/WirePlumber can restore a per-role stream volume
+    // right after a new stream appears and overwrite the first set; re-assert a
+    // few times if the read-back does not match the requested value.
+    let mut actual = pct;
+    for attempt in 0..4 {
+        if cancelled() {
+            return Ok(None);
+        }
+        let out = tool_command("pactl")
+            .args([
+                "set-sink-input-volume",
+                &s.index.to_string(),
+                &format!("{pct:.0}%"),
+            ])
+            .output()
+            .map_err(|e| format!("pactl 起不来：{e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "pactl set-sink-input-volume {} {pct:.0}% 失败：{}",
+                s.index,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        // 回读：读不到就报请求值（已经设成功了，只是表刷得慢）
+        actual = read_stream_volume(tag).unwrap_or(pct);
+        if (actual - pct).abs() <= 1.0 {
+            break;
+        }
+        if attempt + 1 < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
     }
-    // 回读：读不到就报请求值（已经设成功了，只是表刷得慢）
-    let actual = read_stream_volume(tag).unwrap_or(pct);
     Ok(Some((s.index, actual)))
 }
 
@@ -421,7 +497,7 @@ pub(crate) const VOLUME_SAMPLE: &str =
 /// 两次都空 / 没有 pactl / pactl 报错 ⇒ `Err(<人话原因>)`（**优雅降级**，不 panic）。
 /// 成功时会把默认 sink 标出来。
 pub fn enumerate() -> Result<Vec<Sink>, String> {
-    let long = Command::new("pactl").args(["list", "sinks"]).output();
+    let long = tool_command("pactl").args(["list", "sinks"]).output();
     let mut sinks = match long {
         Ok(out) if out.status.success() => {
             parse_sinks(&String::from_utf8_lossy(&out.stdout))
@@ -441,7 +517,7 @@ pub fn enumerate() -> Result<Vec<Sink>, String> {
         }
     };
     if sinks.is_empty() {
-        if let Ok(out) = Command::new("pactl").args(["list", "short", "sinks"]).output() {
+        if let Ok(out) = tool_command("pactl").args(["list", "short", "sinks"]).output() {
             if out.status.success() {
                 sinks = parse_sinks_short(&String::from_utf8_lossy(&out.stdout));
             }

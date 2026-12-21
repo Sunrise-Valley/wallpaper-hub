@@ -6,7 +6,7 @@ Start with the root [README](../README.md) for install and day-to-day use.
 |---|---|
 | [Architecture](ARCHITECTURE.md) | Parser, renderer, kernel, control plane, data on disk |
 | [Building](BUILDING.md) | Dependencies, building each crate, running the kernel/UI, tests |
-| [Packaging](PACKAGING.md) | The three `.deb` targets, build/verify/release checklist |
+| [Packaging](PACKAGING.md) | Universal `.deb` and RPM packages, build/verify/release checklist |
 | [Compatibility](COMPATIBILITY.md) | Supported desktops and compositors, GNOME/Ubuntu notes |
 | [Security](SECURITY.md) | Threat model, input limits, how to report a vulnerability |
 | [Backlog](BACKLOG.md) | Agreed follow-up work: packaging, paths, dependency UX, known gaps |
@@ -16,6 +16,8 @@ Start with the root [README](../README.md) for install and day-to-day use.
 
 The kernel, renderer and parser are separate crates under [`crates/`](../crates):
 
+- `we-core` — shared XDG paths, library roots, Steam discovery and asset lookup.
+- `we-protocol` — versioned control-plane `hello` handshake, JSON helpers and event envelope.
 - `we-scene` — `scene.pkg` / `scene.json` / `.tex` parsing, no GL or Wayland.
 - `we-scene-render` — GL/EGL renderer and the offline `we-scene-render` CLI.
 - `we-native` — Wayland layer-shell kernel and control plane.
