@@ -30,6 +30,7 @@ shots/
 !docs/assets/*.png
 # website assets (our own UI screenshot)
 !site/assets/*.png
+!crates/we-scene-render/assets-fallback/materials/**/*.png
 
 # editor / OS noise
 .DS_Store

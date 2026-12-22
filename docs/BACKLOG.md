@@ -2,6 +2,11 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
+## 已完成（包含在 v1.1.14）
+
+- **开箱即用内置兼容渲染资产（2026-12-22）**：新增 clean-room MIT `crates/we-scene-render/assets-fallback/`（基础/粒子/工具层 shader、公共 helper、工具层描述、`scripts/gen_fallback_assets.py` 程序化 PNG 纹理与采样/精灵表元数据）；官方 assets 缺失时自动回退，`scene.pkg` 与官方 assets 仍保持优先。补强混合、blur、3D 粒子旋转、精灵表 UV/翻转、shape 投影与 composelayer 透传层；26 个本地场景隔离官方 assets 全部成功渲染，抽检差异大幅缩小。
+- **发布准备（2026-12-22）**：版本号升至 `1.1.14`；构建通用 deb `wallpaper-hub_1.1.14_amd64.deb`（`61b6a9cf…`，glibc ≥ 2.39）与 `wallpaper-hub-1.1.14-1.x86_64.rpm`（`507d2898…`）。测试：`we-core` 23、`we-protocol` 7、`we-scene` 45、`we-scene-render` 347、`we-native` 127、`wallpaper-hub` 237 passed / 6 ignored。
+
 ## 已完成（包含在 v1.1.13）
 
 - **发布准备（2026-12-21）**：版本号升至 `1.1.13`；在 Ubuntu 24.04 沙箱构建通用 deb `wallpaper-hub_1.1.13_amd64.deb`（`fea93466…`，glibc ≥ 2.39，AppStream 校验与私有 FFmpeg 视频探针通过）；在 Fedora 42 Docker 构建通用 RPM `wallpaper-hub-1.1.13-1.x86_64.rpm`（`e72a00fd…`）。测试：`we-core` 23、`we-protocol` 7、`we-scene` 45、`we-scene-render` 345、`we-native` 127、`wallpaper-hub` 237 passed / 6 ignored。

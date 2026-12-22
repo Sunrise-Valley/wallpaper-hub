@@ -52,6 +52,7 @@ tar -C %{buildroot} -xzf %{SOURCE0}
 /usr/bin/wallpaper-hub
 /usr/bin/we-ctl
 /usr/lib/wallpaper-hub
+/usr/share/wallpaper-hub
 /usr/lib/systemd/user/wallpaper-hub.service
 /usr/lib/systemd/user/wallpaper-native-kernel.service
 /usr/share/applications/io.github.sunrise_valley.wallpaper_hub.desktop

@@ -9,14 +9,24 @@ particles, fonts, etc.) are **not included** in this repository, its release
 archives, or its packages. They remain the property of Wallpaper Engine and its
 rights holders and are not covered by the project's MIT license.
 
-Scenes that reference engine built-in shaders/models require a locally installed
-copy of Wallpaper Engine (Steam app 431960). At runtime the renderer looks for
-`steamapps/common/wallpaper_engine/assets` in the user's Steam installation
+When a local Wallpaper Engine installation is present (Steam app 431960), the
+renderer reads official assets from `steamapps/common/wallpaper_engine/assets`
 (native, Flatpak and Snap Steam roots, plus extra library folders listed in
-`libraryfolders.vdf`), or in the directory named by `WE_ASSETS_DIR`. Font files
+`libraryfolders.vdf`), or from the directory named by `WE_ASSETS_DIR`. Font files
 inside a user's Wallpaper Engine installation carry their own license notices
 (for example `SIL Open Font License.txt`). Wallpaper Hub is not affiliated with
 Valve or Wallpaper Engine.
+
+## Built-in compatibility assets (MIT)
+
+Files under `crates/we-scene-render/assets-fallback/` (installed as
+`/usr/share/wallpaper-hub/assets-fallback/`) are original clean-room implementations
+written for this project and licensed under MIT. They include compatibility shaders
+and helper headers, minimal utility-layer descriptors (composelayer/solidlayer/
+fullscreenlayer), and procedurally generated PNG textures (utilities, gradients and
+particle sprites) produced by `scripts/gen_fallback_assets.py`. They contain no
+Wallpaper Engine official code or assets and are used as a fallback when official
+assets are absent; see `crates/we-scene-render/assets-fallback/README.md`.
 
 ## Bundled FFmpeg runtime
 

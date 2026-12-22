@@ -83,12 +83,16 @@ populated: `we-core`, `we-protocol`, `we-scene`, `we-scene-render` and `we-nativ
 access for that git dependency.
 
 Official Wallpaper Engine built-in assets are **not stored in this repository or
-bundled in packages**. For scenes that reference engine shaders/models, install
-Wallpaper Engine through Steam or point `WE_ASSETS_DIR` at an `assets/` directory.
-By default the renderer scans native Steam (`~/.steam/steam`, `~/.local/share/Steam`,
-`~/Steam`), Flatpak Steam and Snap Steam roots plus libraries listed in their
-`libraryfolders.vdf` for `steamapps/common/wallpaper_engine/assets`. A non-existent
-`WE_ASSETS_DIR` is ignored and auto-detection continues.
+bundled in packages**. A clean-room MIT-licensed fallback set lives in
+`crates/we-scene-render/assets-fallback/` (installed under
+`/usr/share/wallpaper-hub/assets-fallback/`) and is used automatically when no
+official assets are present. Its original PNG textures can be regenerated with
+`python3 scripts/gen_fallback_assets.py` (numpy + Pillow). For higher fidelity, install Wallpaper Engine through
+Steam or point `WE_ASSETS_DIR` at an `assets/` directory; the renderer scans native
+Steam (`~/.steam/steam`, `~/.local/share/Steam`, `~/Steam`), Flatpak Steam and Snap
+Steam roots plus libraries listed in their `libraryfolders.vdf` for
+`steamapps/common/wallpaper_engine/assets`. A non-existent `WE_ASSETS_DIR` is ignored
+and auto-detection continues.
 
 The crates are independent (each has its own `Cargo.lock`), so build them one at a time as
 shown above; there is no workspace-level `Cargo.toml` that would unify them.

@@ -30,19 +30,19 @@ WebView.**
 
 > [!IMPORTANT]
 > **Wallpaper Engine official built-in assets are not bundled in this repository or
-> its packages.** Scenes that reference engine built-in shaders/models require
-> Wallpaper Engine to be installed locally through Steam. The renderer automatically
-> scans native Steam, Flatpak Steam, Snap Steam and extra libraries listed in
-> `libraryfolders.vdf` for `steamapps/common/wallpaper_engine/assets`; set
-> `WE_ASSETS_DIR` to override. Without Wallpaper Engine, scenes that pack all their
-> shaders/models inside `scene.pkg` still render; scenes referencing built-in assets
-> skip those effects/materials.
+> its packages.** Wallpaper Hub ships its own MIT-licensed compatibility fallback
+> assets (base shaders, shared shader helpers and particle/material compatibility
+> layers), so scenes render out of the box without Wallpaper Engine installed. If a
+> local Wallpaper Engine installation is present, the renderer scans native Steam,
+> Flatpak Steam, Snap Steam and extra libraries listed in `libraryfolders.vdf` for
+> `steamapps/common/wallpaper_engine/assets` (or `WE_ASSETS_DIR`), and prefers the
+> official assets for maximum fidelity.
 
 <p align="center">
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub main window: installed wallpapers with details and properties">
 </p>
 
-**Version:** 1.1.13 ·
+**Version:** 1.1.14 ·
 [Website](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -85,12 +85,12 @@ glibc ≥ 2.39), from [Releases](https://github.com/Sunrise-Valley/wallpaper-hub
 
 | System | Package | Notes |
 |---|---|---|
-| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.13_amd64.deb` | apt-family universal package; no system ffmpeg/libav required |
-| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.13-1.x86_64.rpm` | dnf/zypper-family universal package; same bundled FFmpeg |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.14_amd64.deb` | apt-family universal package; no system ffmpeg/libav required |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.14-1.x86_64.rpm` | dnf/zypper-family universal package; same bundled FFmpeg |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.13_amd64.deb
-# or: sudo dnf install ./wallpaper-hub-1.1.13-1.x86_64.rpm
+sudo apt install ./wallpaper-hub_1.1.14_amd64.deb
+# or: sudo dnf install ./wallpaper-hub-1.1.14-1.x86_64.rpm
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-native-kernel.service wallpaper-hub.service
 ```
@@ -168,13 +168,13 @@ or run `packaging/build-deb.sh` / `packaging/build-rpm.sh`.
   output only by default, with a Settings → Audio option to assign another output as the
   single audio owner (falling back to primary if it disconnects).
 - Some scenes reference built-in shaders/models. Official Wallpaper Engine built-in
-  assets are **not bundled** in this repository or its packages: they are read at
-  runtime from a locally installed Wallpaper Engine (Steam app 431960). The renderer
-  automatically scans native, Flatpak and Snap Steam roots plus extra libraries in
-  `libraryfolders.vdf` for `steamapps/common/wallpaper_engine/assets`; `WE_ASSETS_DIR`
-  can override the directory. Without Wallpaper Engine installed, only scenes that
-  pack their shaders/models inside `scene.pkg` render completely. Shaders/models inside
-  `scene.pkg` always take precedence.
+  assets are **not bundled** in this repository or its packages, but original
+  MIT-licensed compatibility fallback assets (shaders, utility descriptors and
+  procedurally generated textures) are built in so scenes render without Wallpaper Engine. If Wallpaper Engine is installed locally (Steam app 431960), the
+  renderer scans native, Flatpak and Snap Steam roots plus extra libraries in
+  `libraryfolders.vdf` for `steamapps/common/wallpaper_engine/assets` (`WE_ASSETS_DIR`
+  can override) and prefers the official assets. Lookup order: resources inside
+  `scene.pkg` → official assets if present → built-in compatibility assets.
 - Workshop scenes normally bundle materials they reference from other items inside
   `scene.pkg`; if something is genuinely missing, the Downloads page and the
   wallpaper's property page offer a download shortcut for the referenced item. Nothing
@@ -187,12 +187,15 @@ or run `packaging/build-deb.sh` / `packaging/build-rpm.sh`.
 
 ## Legal
 
-The project source code is licensed under MIT. Official Wallpaper Engine built-in
-assets (shaders, effects, materials, models, fonts, etc.) are **not included** in
-this repository or in its packages: scenes that reference them read them at runtime
-from the user's own Wallpaper Engine installation under Steam (or `WE_ASSETS_DIR`).
-Those assets remain the property of their respective rights holders and are **not
-covered by the MIT license**; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The project source code and built-in compatibility render assets
+(`crates/we-scene-render/assets-fallback/`, including procedurally generated textures)
+are original MIT-licensed code. Official
+Wallpaper Engine built-in assets (shaders, effects, materials, models, fonts, etc.)
+are **not included** in this repository or in its packages: when present, they are
+read at runtime from the user's own Wallpaper Engine installation under Steam (or
+`WE_ASSETS_DIR`) and take precedence. Those official assets remain the property of
+their respective rights holders and are **not covered by the MIT license**; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 Wallpaper Engine is a trademark of its owner and this project is not affiliated with
 Valve or Wallpaper Engine. Wallpapers are supplied by you; use only content you have
 the right to use. Format knowledge comes from public data files and independent

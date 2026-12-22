@@ -1,0 +1,13 @@
+{
+ "format": "rgba8888",
+ "clampuvs": true,
+ "nonpoweroftwo": true,
+ "spritesheetsequences": [
+  {
+   "duration": 1,
+   "frames": 8,
+   "height": 128,
+   "width": 128
+  }
+ ]
+}

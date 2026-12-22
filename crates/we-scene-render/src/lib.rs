@@ -4658,6 +4658,20 @@ fn tex_sampling(bytes: &[u8]) -> TexSampling {
     }
 }
 
+/// Sampling metadata for PNG-only fallback textures (sibling `.tex-json`).
+/// Official assets with PNGs also have `.tex` and keep their existing behavior;
+/// this only kicks in when `materials/{name}.tex` is absent.
+fn tex_json_sampling(bytes: &[u8]) -> Option<TexSampling> {
+    let v = we_scene::json::from_slice::<serde_json::Value>(bytes).ok()?;
+    let clamp = v.get("clampuvs").and_then(|x| x.as_bool()).unwrap_or(false);
+    let nearest = v.get("nointerpolation").and_then(|x| x.as_bool()).unwrap_or(false);
+    let enabled = tex_flags_enabled();
+    Some(TexSampling {
+        repeat: wrap_repeat(enabled, Some(!clamp)),
+        nearest: nearest_filter_on(enabled, Some(nearest)),
+    })
+}
+
 fn cap_texture(img: image::RgbaImage, cap: u32, what: &str) -> image::RgbaImage {
     let (w, h) = img.dimensions();
     let long = w.max(h);
@@ -4691,11 +4705,39 @@ impl SceneRenderer {
         let explicit = std::env::var_os("WE_ASSETS_DIR").map(PathBuf::from);
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-        assets::resolve_external_assets(
+        let official = assets::resolve_external_assets(
             explicit.as_deref(),
             home.as_deref(),
             xdg_data_home.as_deref(),
-        )
+        );
+        if official.is_dir() {
+            official
+        } else {
+            Self::fallback_assets()
+        }
+    }
+
+    /// Clean-room built-in fallback assets shipped with Wallpaper Hub. Used when
+    /// no official Wallpaper Engine assets directory is present.
+    pub fn fallback_assets() -> PathBuf {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(p) = std::env::var_os("WE_FALLBACK_ASSETS_DIR").map(PathBuf::from) {
+            candidates.push(p);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent().and_then(|p| p.parent()) {
+                candidates.push(dir.join("share/wallpaper-hub/assets-fallback"));
+                candidates.push(dir.join("assets-fallback"));
+            }
+        }
+        candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets-fallback"));
+        candidates.push(PathBuf::from("/usr/share/wallpaper-hub/assets-fallback"));
+        for c in &candidates {
+            if c.is_dir() {
+                return c.clone();
+            }
+        }
+        PathBuf::from(assets::MISSING_ASSETS_PATH)
     }
 
     pub fn open(dir: &Path, w: u32, h: u32) -> Result<SceneRenderer, String> {
@@ -13695,10 +13737,21 @@ void main() {
                 if self.fx_slot_flip {
                     image::imageops::flip_vertical_in_place(&mut rgba);
                 }
-                if let Ok(t) = self
-                    .gl
-                    .make_texture(rgba.as_raw(), rgba.width(), rgba.height())
-                {
+                let has_sibling_tex = safe_asset_read(assets, &format!("materials/{name}.tex")).is_some();
+                let sampling = if has_sibling_tex {
+                    TexSampling::default()
+                } else {
+                    safe_asset_read(assets, &format!("materials/{name}.tex-json"))
+                        .and_then(|b| tex_json_sampling(&b))
+                        .unwrap_or_default()
+                };
+                if let Ok(t) = self.gl.make_texture_sampled(
+                    rgba.as_raw(),
+                    rgba.width(),
+                    rgba.height(),
+                    sampling.repeat,
+                    sampling.nearest,
+                ) {
                     self.texs.push(t);
                     return Some(Src::Tex(self.texs.len() - 1));
                 }
@@ -21271,5 +21324,121 @@ mod span_view_tests {
         let vb = span_visible_rect(3840.0, 2160.0, FitMode::Contain, 1920.0, 1080.0, vbottom);
         assert!((vt.1 - vb.3).abs() < 1e-3, "上下切片应在中点衔接: {vt:?} {vb:?}");
         assert!(vt.3 > vt.1 && vb.3 > vb.1);
+    }
+}
+
+#[cfg(test)]
+mod fallback_asset_tests {
+    use super::*;
+
+    #[test]
+    fn fallback_assets_ship_base_shaders_helpers_and_particles() {
+        let dir = SceneRenderer::fallback_assets();
+        assert!(dir.is_dir(), "fallback assets dir missing: {}", dir.display());
+        assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some("assets-fallback"));
+        for rel in [
+            "README.md",
+            "shaders/genericimage2.vert",
+            "shaders/genericimage2.frag",
+            "shaders/genericimage4.vert",
+            "shaders/genericimage4.frag",
+            "shaders/genericimage3.vert",
+            "shaders/genericimage3.frag",
+            "shaders/genericparticle.vert",
+            "shaders/genericparticle.frag",
+            "shaders/genericropeparticle.vert",
+            "shaders/genericropeparticle.frag",
+            "shaders/composelayer.vert",
+            "shaders/composelayer.frag",
+            "shaders/flat.vert",
+            "shaders/flat.frag",
+            "shaders/passthrough.vert",
+            "shaders/passthrough.frag",
+            "shaders/common.h",
+            "shaders/common_vertex.h",
+            "shaders/common_fragment.h",
+            "shaders/common_blending.h",
+            "shaders/common_blur.h",
+            "shaders/common_composite.h",
+            "shaders/common_pbr.h",
+            "shaders/common_particles.h",
+            "models/util/composelayer.json",
+            "models/util/projectlayer.json",
+            "models/util/solidlayer.json",
+            "models/util/fullscreenlayer.json",
+            "materials/util/composelayer.json",
+            "materials/util/solidlayer.json",
+            "materials/util/fullscreenlayer.json",
+            "materials/util/white.png",
+            "materials/util/black.png",
+            "materials/util/noflow.png",
+            "materials/util/noise.png",
+            "materials/util/clouds_256.png",
+            "materials/util/perlin_256.png",
+            "materials/gradient/gradient_iridescent.png",
+            "materials/gradient/gradient_ferro_fluid.png",
+            "materials/particle/halo_4.png",
+            "materials/particle/halo_4.tex-json",
+            "materials/particle/light/light_shafts_6.png",
+            "materials/particle/fog/fog1.png",
+            "materials/particle/fog/fog1.tex-json",
+        ] {
+            assert!(
+                dir.join(rel).is_file(),
+                "fallback asset missing: {}",
+                dir.join(rel).display()
+            );
+        }
+    }
+
+    #[test]
+    fn fallback_assets_contain_only_clean_room_metadata_and_pngs() {
+        let dir = SceneRenderer::fallback_assets();
+        for official_only in ["datasets", "effects", "fonts", "presets"] {
+            assert!(!dir.join(official_only).exists(), "unexpected official dir: {official_only}");
+        }
+        // Only clean-room utility descriptors and generated PNG/JSON textures live here.
+        for sub in ["models", "materials", "shaders"] {
+            let root = dir.join(sub);
+            if !root.exists() {
+                continue;
+            }
+            let mut stack = vec![root];
+            while let Some(d) = stack.pop() {
+                for ent in std::fs::read_dir(&d).unwrap() {
+                    let p = ent.unwrap().path();
+                    if p.is_dir() {
+                        stack.push(p);
+                        continue;
+                    }
+                    let ext = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    assert!(
+                        matches!(ext.as_str(), "vert" | "frag" | "h" | "json" | "tex-json" | "png" | "md"),
+                        "unexpected fallback asset file: {}",
+                        p.display()
+                    );
+                    assert!(
+                        !matches!(ext.as_str(), "tex" | "mdl" | "ttf" | "otf" | "mp4" | "ogg" | "wav"),
+                        "proprietary/binary asset type must not be bundled: {}",
+                        p.display()
+                    );
+                }
+            }
+        }
+        let models = dir.join("models");
+        if models.exists() {
+            for ent in std::fs::read_dir(&models).unwrap() {
+                let p = ent.unwrap().path();
+                assert!(
+                    p.is_dir() && p.ends_with("util"),
+                    "only models/util descriptors are allowed, found {}",
+                    p.display()
+                );
+            }
+        }
     }
 }

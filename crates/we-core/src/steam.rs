@@ -3,9 +3,9 @@
 //! Steam installation discovery, `libraryfolders.vdf` parsing and optional
 //! Wallpaper Engine built-in assets lookup.
 //!
-//! **No Wallpaper Engine official assets are bundled in this repository.** Scenes
-//! that reference engine built-in assets need the user's own Steam installation;
-//! this module only locates `steamapps/common/wallpaper_engine/assets`.
+//! **No Wallpaper Engine official assets are bundled in this repository.** This
+//! module locates an optional user-installed `steamapps/common/wallpaper_engine/assets`
+//! directory; the renderer falls back to its own clean-room assets when none is found.
 //!
 //! Lookup order for assets:
 //! 1. explicit `WE_ASSETS_DIR` (if it exists and is a directory);

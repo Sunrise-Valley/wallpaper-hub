@@ -4,6 +4,21 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.14] - 2026-12-22
+
+### Added — 开箱即用内置兼容渲染资产
+
+* 新增 `crates/we-scene-render/assets-fallback/`（安装到 `/usr/share/wallpaper-hub/assets-fallback/`）：本项目原创的 MIT 许可 clean-room 兼容资产，包含 `genericimage2/3/4` 基础图像 shader、`genericparticle`/`genericropeparticle` 粒子 shader、`composelayer`/`flat`/`passthrough` 工具层 shader、`common.h`/`common_vertex.h`/`common_fragment.h`/`common_blending.h`/`common_blur.h`/`common_composite.h`/`common_particles.h`/`common_pbr.h` 公共辅助实现、最小工具层描述（composelayer/solidlayer/fullscreenlayer），以及由 `scripts/gen_fallback_assets.py` 程序化生成的原创 PNG 纹理（工具贴图、渐变、粒子精灵/序列帧）；不包含任何 Wallpaper Engine 官方代码或资产。
+* 渲染器资源解析顺序：`scene.pkg` 自带资源 → 用户本机官方 Wallpaper Engine assets（Steam 自动检测或 `WE_ASSETS_DIR`，保持最高还原度）→ 内置兼容资产。未安装 Wallpaper Engine 的用户现在可以直接显示场景壁纸，不再因缺少 `genericimage2.vert`/`genericimage4.vert` 而黑屏或失败。
+* 补强回退渲染还原度：修复 `common_blending.h` 混合模式 20、`common_blur.h` 高斯权重归一化与径向模糊、`common_particles.h` 3D 粒子旋转/朝向；粒子 shader 补齐完整精灵表选帧与 UV V 翻转、粒子贴图/工具层默认纹理解析；shape 支持方形到四边形投影变换，composelayer 透传层恢复全屏采样。抽检场景与官方资产渲染差异显著缩小（如 3704273480 平均绝对差由 ~22/255 降至 ~5.2/255、2887537617 由 ~8/255 降至 ~4.6/255、2481886649 降至 ~0.5/255）。
+* 本地 26 个场景在完全隔离官方 assets 的离线回退测试中全部成功渲染（25 个场景全部特效趟建成、0 跳过；1 个场景仅保留原有 `q4_velvet_viz` 跳过项）。
+* 安装包新增 `/usr/share/wallpaper-hub/assets-fallback/`；文档与 `THIRD_PARTY_NOTICES.md` 同步说明官方资产仍不随包分发、内置兼容资产为 MIT 原创实现。
+
+### 打包与验证
+
+* 通用 `wallpaper-hub_1.1.14_amd64.deb`（glibc ≥ 2.39，私有 LGPL FFmpeg 8.0.1，sha256 `61b6a9cf82fa4a84b24d5cb47f019853ce09fa1cc4d7fb83d00b590219c46a04`）与 `wallpaper-hub-1.1.14-1.x86_64.rpm`（sha256 `507d289866acf1d0771c9305fb3be7acfe05b449a75d4d5ad50498e3ab42948f`）；包内 98 个 fallback 资产文件与源码一致，AppStream/desktop 校验及 `we-native`/`wallpaper-hub --version`（`PATH=/nonexistent`）通过。
+* 测试：`we-core` 23、`we-protocol` 7、`we-scene` 45、`we-scene-render` 347、`we-native` 127、`wallpaper-hub` 237 passed（6 ignored）；本地安装包 `1.1.13+local.5` 后内核与 Hub 服务重启正常，当前壁纸保持显示。
+
 ## [1.1.13] - 2026-12-21
 
 ### Changed — 模块拆分第一步：共享 we-core / we-protocol

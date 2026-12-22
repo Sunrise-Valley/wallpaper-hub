@@ -24,17 +24,17 @@
 
 > [!IMPORTANT]
 > **本仓库与安装包不包含 Wallpaper Engine 官方内置资产。**
-> 引用引擎内置 shader / model 的场景，需要你本机已通过 Steam 安装 Wallpaper Engine；
-> 渲染器会自动扫描原生 Steam、Flatpak Steam、Snap Steam 以及 `libraryfolders.vdf`
-> 中列出的额外库，查找 `steamapps/common/wallpaper_engine/assets`，也可用
-> `WE_ASSETS_DIR` 手动指定。未安装 Wallpaper Engine 时，`scene.pkg` 自带
-> shader/model 的场景仍可播放，引用内置资产的场景会跳过对应特效/材质。
+> 程序内置了一套自研的 MIT 许可兼容渲染资产（基础 shader、公共 shader 辅助函数、粒子/材质兼容层），
+> 未安装 Wallpaper Engine 时也能直接显示场景壁纸；如果本机已通过 Steam 安装 Wallpaper Engine，
+> 渲染器会自动扫描原生 Steam、Flatpak Steam、Snap Steam 以及 `libraryfolders.vdf` 中列出的
+> 额外库，查找 `steamapps/common/wallpaper_engine/assets`（也可用 `WE_ASSETS_DIR` 手动指定），
+> 此时优先使用官方资产以获得更高还原度。
 
 <p align="center">
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub 主界面：已安装壁纸、右侧详情与属性面板">
 </p>
 
-**版本：** 1.1.13 ·
+**版本：** 1.1.14 ·
 [官网](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -76,12 +76,12 @@ GNOME 不实现 `wlr-layer-shell`；Ubuntu 26.04 还是 Wayland-only，已经没
 
 | 系统 | 包 | 说明 |
 |---|---|---|
-| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.13_amd64.deb` | apt 系通用包；不依赖系统 ffmpeg/libav |
-| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.13-1.x86_64.rpm` | dnf/zypper 系通用包；同样内置 FFmpeg |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.14_amd64.deb` | apt 系通用包；不依赖系统 ffmpeg/libav |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.14-1.x86_64.rpm` | dnf/zypper 系通用包；同样内置 FFmpeg |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.13_amd64.deb
-# 或者：sudo dnf install ./wallpaper-hub-1.1.13-1.x86_64.rpm
+sudo apt install ./wallpaper-hub_1.1.14_amd64.deb
+# 或者：sudo dnf install ./wallpaper-hub-1.1.14-1.x86_64.rpm
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-native-kernel.service wallpaper-hub.service
 ```
@@ -146,12 +146,12 @@ systemctl --user enable --now wallpaper-native-kernel.service wallpaper-hub.serv
   `we-ctl span --outputs A,B`），每块输出独立渲染、独立配速和遮挡休眠；
   逐屏独立属性覆盖尚未实现；场景配乐与视频壁纸音轨默认由主屏单路播放，可在「设置 → 音频」
   指定另一块屏幕负责出声（仍保持单路，指定屏断开时回退主屏）。
-- 部分场景会引用引擎内置 shader / model：官方内置资产**不随本项目或安装包分发**。
-  需要本机已通过 Steam 安装 Wallpaper Engine（app 431960）；渲染器会自动扫描原生
+- 部分场景会引用引擎内置 shader / model：官方内置资产**不随本项目或安装包分发**，
+  但程序自带自研 MIT 许可的兼容 fallback 资产（shader、工具层描述与程序化生成的纹理），没有 Wallpaper Engine 也能直接渲染。
+  如果本机已通过 Steam 安装 Wallpaper Engine（app 431960），渲染器会自动扫描原生
   Steam、Flatpak Steam、Snap Steam 以及 `libraryfolders.vdf` 中的额外库，查找
-  `steamapps/common/wallpaper_engine/assets`；也可用 `WE_ASSETS_DIR` 手动指定。
-  未安装 Wallpaper Engine 时，只有把 shader/model 打包进 `scene.pkg` 的场景可完整
-  渲染。场景包内自带的 shader/model 始终优先。
+  `steamapps/common/wallpaper_engine/assets`（也可用 `WE_ASSETS_DIR` 手动指定），
+  并优先使用官方资产。解析顺序：`scene.pkg` 自带资源 → 官方资产（若存在）→ 内置兼容资产。
 - 工坊场景通常已把引用到的其它作品素材打包在 `scene.pkg` 内；如果确实缺少，
   下载页和属性页会给出被引用作品的下载入口，由你决定是否下载；不会自动下载，
   也不会订阅这些作品。
@@ -160,10 +160,11 @@ systemctl --user enable --now wallpaper-native-kernel.service wallpaper-hub.serv
 
 ## 法律
 
-本项目源码采用 MIT 许可。Wallpaper Engine 官方内置资产（shader、effects、
-materials、models、fonts 等）**不包含在本仓库或安装包中**；引用这些资产的场景壁纸
-需要用户本机已安装的 Wallpaper Engine，由渲染器在运行时从用户的 Steam 安装目录读取。
-这些资产版权归 Wallpaper Engine 及其权利人所有，**不适用 MIT 许可**；详见
+本项目源码采用 MIT 许可，内置兼容渲染资产（`crates/we-scene-render/assets-fallback/`，含程序化生成的纹理）也是
+本项目原创的 MIT 代码。Wallpaper Engine 官方内置资产（shader、effects、
+materials、models、fonts 等）**不包含在本仓库或安装包中**；如果用户本机已安装
+Wallpaper Engine，渲染器会在运行时从用户的 Steam 安装目录读取并优先使用。
+这些官方资产版权归 Wallpaper Engine 及其权利人所有，**不适用 MIT 许可**；详见
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 Wallpaper Engine 是其所有者商标，本项目与 Valve / Wallpaper Engine 无关联。壁纸由你
 自行提供，请只使用你有权使用的内容；场景格式知识来自公开数据文件与独立验证。

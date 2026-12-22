@@ -63,6 +63,14 @@ nothing about surfaces; it draws into whatever FBO / dmabuf it is given. That sp
 what makes the offline single-frame CLI possible: same renderer, same scene, no
 compositor.
 
+Renderer shader/resource lookup is `scene.pkg` → optional user-supplied Wallpaper Engine
+asset directory (Steam auto-detected or `WE_ASSETS_DIR`) → built-in MIT-licensed fallback
+assets in `crates/we-scene-render/assets-fallback/` (installed as
+`/usr/share/wallpaper-hub/assets-fallback/`). The fallback set contains original
+compatible shader/helper implementations, minimal utility-layer descriptors and
+procedurally generated fallback textures, and is used automatically when official
+assets are not installed.
+
 The UI is a **pure client** of the kernel service. The kernel runs as the independent
 user service `wallpaper-native-kernel.service` (it starts with the graphical session and
 keeps running when the UI exits); all privileged Wayland protocols, media decoding and

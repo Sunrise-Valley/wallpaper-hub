@@ -145,6 +145,11 @@ system ffmpeg/libav packages are not required.
 Source rebuild recipe: packaging/ffmpeg/Dockerfile and packaging/ffmpeg/build-bundle.sh.
 FFREADME
 
+# Built-in clean-room compatibility assets (MIT): used when the user has no
+# Wallpaper Engine official assets installed, or when no official asset exists.
+mkdir -p "$STAGE/usr/share/wallpaper-hub/assets-fallback"
+cp -a crates/we-scene-render/assets-fallback/. "$STAGE/usr/share/wallpaper-hub/assets-fallback/"
+
 # Man pages (installed uncompressed: man handles both; avoids a gzip build dependency).
 install -m 0644 packaging/man/wallpaper-hub.1 "$STAGE/usr/share/man/man1/wallpaper-hub.1"
 install -m 0644 packaging/man/we-native.1    "$STAGE/usr/share/man/man1/we-native.1"
