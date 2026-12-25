@@ -1,32 +1,31 @@
 # Third-party notices
 
-Wallpaper Hub is licensed under MIT (see `LICENSE`). This file records third-party source files and Rust crates included in, or linked into, the project. It is an inventory, not a legal opinion.
+Wallpaper Hub is licensed under the MIT Non-Commercial License (MIT-NC; SPDX `LicenseRef-MIT-NC`, see `LICENSE`). This file records third-party source files and Rust crates included in, or linked into, the project. It is an inventory, not a legal opinion. Third-party components keep their own licenses; the project's non-commercial restriction does not alter those licenses.
 
-## Wallpaper Engine official assets (not included)
+## Wallpaper Engine official assets (original files not included or read)
 
-Wallpaper Engine official built-in assets (shaders, effects, materials, models,
-particles, fonts, etc.) are **not included** in this repository, its release
-archives, or its packages. They remain the property of Wallpaper Engine and its
-rights holders and are not covered by the project's MIT license.
+Wallpaper Engine program files and original built-in asset dumps (shaders, effects,
+materials, models, particles, fonts, raw textures, etc.) are **not included** in this
+repository, its release archives, or its packages, and the renderer does not scan for or
+load them from Steam or any external directory at runtime. Wallpaper Engine and its
+original assets remain the property of their respective rights holders. Scenes that
+reference engine resources use the project's built-in compatibility assets where
+available. Wallpaper Hub is not affiliated with Valve or Wallpaper Engine.
 
-When a local Wallpaper Engine installation is present (Steam app 431960), the
-renderer reads official assets from `steamapps/common/wallpaper_engine/assets`
-(native, Flatpak and Snap Steam roots, plus extra library folders listed in
-`libraryfolders.vdf`), or from the directory named by `WE_ASSETS_DIR`. Font files
-inside a user's Wallpaper Engine installation carry their own license notices
-(for example `SIL Open Font License.txt`). Wallpaper Hub is not affiliated with
-Valve or Wallpaper Engine.
-
-## Built-in compatibility assets (MIT)
+## Built-in compatibility assets (MIT-NC)
 
 Files under `crates/we-scene-render/assets-fallback/` (installed as
-`/usr/share/wallpaper-hub/assets-fallback/`) are original clean-room implementations
-written for this project and licensed under MIT. They include compatibility shaders
-and helper headers, minimal utility-layer descriptors (composelayer/solidlayer/
-fullscreenlayer), and procedurally generated PNG textures (utilities, gradients and
-particle sprites) produced by `scripts/gen_fallback_assets.py`. They contain no
-Wallpaper Engine official code or assets and are used as a fallback when official
-assets are absent; see `crates/we-scene-render/assets-fallback/README.md`.
+`/usr/share/wallpaper-hub/assets-fallback/`) are maintained for this project and
+distributed under MIT-NC. Compatibility shaders/helper headers and minimal
+utility-layer descriptors (composelayer/solidlayer/fullscreenlayer) are original
+implementations. Particle sprites, gradients and the util noise/perlin textures are
+reference-guided reconstructions: `scripts/rebuild_reference_assets.py` converts decoded
+compatibility reference samples into the fallback RGBA8888 layout and applies light
+visual restyling; raw reference dumps are not stored in the asset tree. Constant
+utility images and `util/clouds_256.png` remain procedural outputs of
+`scripts/gen_fallback_assets.py`. Together with resources inside `scene.pkg`, these
+files are the renderer's only asset source; see
+`crates/we-scene-render/assets-fallback/README.md`.
 
 ## Bundled FFmpeg runtime
 
@@ -39,7 +38,7 @@ The Debian package bundles a private FFmpeg 8.0.1 runtime under
 **LGPL-2.1-or-later**; the license texts, version and rebuild recipe
 (`packaging/ffmpeg/Dockerfile`, `packaging/ffmpeg/build-bundle.sh`) are shipped in
 `/usr/share/doc/wallpaper-hub/ffmpeg/`. It is bundled so video/audio decoding works
-without a system ffmpeg/libav installation; it is not covered by the project's MIT
+without a system ffmpeg/libav installation; it is not covered by the project's MIT-NC
 license.
 
 ## Vendored source files
@@ -1093,7 +1092,7 @@ Their license is recorded in the upstream repository or crate (mostly COSMIC/lib
 
 ## Artwork
 
-The logo (`docs/assets/logo.svg`), the UI screenshot (`docs/assets/hub-ui.png`) and the trophy icon (`crates/wallpaper-hub/resources/icons/trophy.svg` and `trophy.png`) are original artwork for Wallpaper Hub, licensed under MIT. The screenshot uses synthetic gradient wallpapers; no workshop or Wallpaper Engine assets are included.
+The logo (`docs/assets/logo.svg`), the UI screenshot (`docs/assets/hub-ui.png`) and the trophy icon (`crates/wallpaper-hub/resources/icons/trophy.svg` and `trophy.png`) are original artwork for Wallpaper Hub, licensed under MIT-NC. The screenshot uses synthetic gradient wallpapers; no workshop or Wallpaper Engine assets are included.
 
 ## Regenerating
 

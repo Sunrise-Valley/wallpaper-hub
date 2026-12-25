@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //! 粒子系统（格式源自 Source 引擎那套：`emitter` / `initializer` / `operator` / `renderer`）。
 //! 覆盖的语义（全部**数据驱动**：只认字段名与数据文件里的语义，不认场景/对象名）：
 //!

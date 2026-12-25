@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //!
 //! Versioned control-plane protocol shared by the Hub client and `we-native`.
 //!

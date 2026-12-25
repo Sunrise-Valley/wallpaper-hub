@@ -1,4 +1,4 @@
-.TH WE-NATIVE 1 "2026-12-22" "wallpaper-hub 1.1.14" "User Commands"
+.TH WE-NATIVE 1 "2026-12-25" "wallpaper-hub 1.1.15" "User Commands"
 .SH NAME
 we-native \- native Wayland layer-shell wallpaper kernel
 .SH SYNOPSIS
@@ -38,9 +38,9 @@ Engine scene packages itself through
 no Wine, Electron or WebView is involved.
 .PP
 In service mode it accepts one-line JSON commands on a Unix socket. On installed
-systems it runs independently as the user service wallpaper-native-kernel.service
-(started with the graphical session); the UI is a pure client and does not stop it
-on exit. Direct invocation is useful for scripting and diagnostics.
+systems it runs as the user service wallpaper-native-kernel.service, started and stopped
+with the UI background service wallpaper-hub.service. Direct invocation is useful for
+scripting and diagnostics.
 .SH OPTIONS
 .TP
 .B \-\-serve \fIsocket\fR
@@ -78,16 +78,6 @@ Print version or help and exit.
 .B WPHUB_LIBRARY_DIRS
 Colon-separated wallpaper library roots. Overrides the kernel-maintained state file
 (written by the supervisor from the UI's library API command).
-.TP
-.B WE_ASSETS_DIR
-Optional override for the Wallpaper Engine asset directory used by scenes that
-reference engine shaders or models. Wallpaper Engine built-in assets are not
-bundled; by default the kernel scans standard Steam roots (native, Flatpak and
-Snap) plus libraries listed in
-.IR libraryfolders.vdf
-for
-.IR steamapps/common/wallpaper_engine/assets .
-A non-existent override path is ignored.
 .TP
 .B XDG_RUNTIME_DIR
 Location of the control socket.

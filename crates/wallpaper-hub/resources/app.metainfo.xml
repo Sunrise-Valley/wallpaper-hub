@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.sunrise_valley.wallpaper_hub</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>LicenseRef-MIT-NC</project_license>
   <name>Wallpaper Hub</name>
   <summary>Native Wallpaper Engine scene wallpapers for Wayland</summary>
   <developer id="io.github.sunrise_valley">
@@ -24,7 +24,7 @@
       <li>Puppet animation, effect chains, masks, linked layers and text objects</li>
       <li>Video and image wallpapers through ffmpeg, with optional VAAPI zero-copy</li>
       <li>Steam Workshop download using the user's own account, without SteamCMD</li>
-      <li>Reads Wallpaper Engine built-in assets from a local Steam installation; official assets are not bundled</li>
+      <li>Runs scenes with built-in compatibility assets; raw Wallpaper Engine assets are not bundled or read at runtime</li>
     </ul>
   </description>
   <launchable type="desktop-id">io.github.sunrise_valley.wallpaper_hub.desktop</launchable>
@@ -51,6 +51,9 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.1.15" date="2026-12-25">
+      <url type="details">https://github.com/Sunrise-Valley/wallpaper-hub/releases/tag/v1.1.15</url>
+    </release>
     <release version="1.1.14" date="2026-12-22">
       <url type="details">https://github.com/Sunrise-Valley/wallpaper-hub/releases/tag/v1.1.14</url>
     </release>

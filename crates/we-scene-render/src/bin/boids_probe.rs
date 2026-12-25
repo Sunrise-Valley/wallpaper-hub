@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! **`boids` 算子的离线可测探针**（无 GL，直接驱动生产模拟器 `particles::ParticleSystem`）。
 //!

@@ -1,4 +1,4 @@
-// Clean-room fallback compositing/passthrough layer fragment shader (MIT).
+// Clean-room fallback compositing/passthrough layer fragment shader (MIT-NC).
 uniform sampler2D g_Texture0;
 
 #ifndef CLEARALPHA

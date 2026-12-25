@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! Steam 原生 QR 登录 + 创意工坊下载。
 //!

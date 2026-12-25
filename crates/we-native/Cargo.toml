@@ -1,8 +1,8 @@
 [package]
 name = "we-native"
-version = "1.1.14"
+version = "1.1.15"
 edition = "2021"
-license = "MIT"
+license = "LicenseRef-MIT-NC"
 description = "Native Wayland layer-shell wallpaper kernel: one surface per output, JSON control plane, host for the scene renderer"
 
 [dependencies]

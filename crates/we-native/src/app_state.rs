@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! 旧版 app 存档格式的兼容解析器（只读迁移用）。
 //!

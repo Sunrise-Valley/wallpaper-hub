@@ -1,4 +1,4 @@
-// Clean-room fallback helpers for Wallpaper Hub (MIT).
+// Clean-room fallback helpers for Wallpaper Hub (MIT-NC).
 #ifndef WBH_COMMON_H
 #define WBH_COMMON_H
 #ifndef M_PI

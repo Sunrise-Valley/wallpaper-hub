@@ -1,4 +1,4 @@
-// Clean-room fallback blend-mode helpers (MIT). Standard image blend formulas.
+// Clean-room fallback blend-mode helpers (MIT-NC). Standard image blend formulas.
 #ifndef WBH_COMMON_BLENDING_H
 #define WBH_COMMON_BLENDING_H
 #include "common.h"

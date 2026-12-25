@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! CLI：把某个 WE 壁纸目录的 `scene` 渲染成一张 PNG（用来肉眼验收 / 回归）。
 //!

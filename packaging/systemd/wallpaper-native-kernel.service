@@ -1,24 +1,27 @@
 [Unit]
 Description=Wallpaper Hub native wallpaper kernel (layer-shell)
 Documentation=https://github.com/Sunrise-Valley/wallpaper-hub
-# Independent backend service (pure-client UI architecture): this unit starts with
-# the graphical session and keeps running when wallpaper-hub exits. The UI only
-# connects to the control socket; it does not stop this service on quit.
-PartOf=graphical-session.target
-# Same ordering rule as wallpaper-hub.service: Plasma's workspace target runs
-# Before=graphical-session.target, so an After=graphical-session.target here
-# would create a cycle through the UI unit when both are pulled by Plasma.
-After=cosmic-session.target plasma-kwin_wayland.service
+# Bound to the UI background process: the UI pulls this unit in; closing the main
+# window keeps the UI/tray background alive so the kernel keeps rendering. The UI
+# stop/restart hook stops the kernel explicitly (works for both systemd-service and
+# desktop-launched UI processes); stopping/restarting wallpaper-hub.service is also
+# propagated via PartOf. Do NOT use BindsTo=wallpaper-hub.service here: starting the
+# kernel would pull wallpaper-hub.service, whose duplicate instance exits on the
+# single-instance socket and would make BindsTo immediately stop the kernel again
+# when the UI was launched directly from the desktop icon.
+PartOf=graphical-session.target wallpaper-hub.service
+# Same ordering rule as wallpaper-hub.service for Plasma's workspace target; order
+# after wallpaper-hub.service so a combined start lets the UI create its socket first.
+After=cosmic-session.target plasma-kwin_wayland.service wallpaper-hub.service
 StartLimitIntervalSec=30
 StartLimitBurst=5
 
 [Service]
 Type=simple
 # Optional per-user environment overrides (development/debug). Wallpaper Engine
-# official assets are not bundled: the renderer auto-detects the user's Steam
-# installation (steamapps/common/wallpaper_engine/assets, including extra
-# libraryfolders.vdf libraries and Flatpak/Snap Steam); WE_ASSETS_DIR is honored
-# only if it points to an existing directory. The file may be absent.
+# official assets are not bundled or read: the renderer uses only resources in
+# scene.pkg and the built-in compatibility assets under
+# /usr/share/wallpaper-hub/assets-fallback/. The file may be absent.
 EnvironmentFile=-%h/.config/wallpaper-hub/kernel.env
 # %t is the runtime dir ($XDG_RUNTIME_DIR); the socket lives in its own directory
 # with private permissions.

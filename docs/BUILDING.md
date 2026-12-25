@@ -83,16 +83,15 @@ populated: `we-core`, `we-protocol`, `we-scene`, `we-scene-render` and `we-nativ
 access for that git dependency.
 
 Official Wallpaper Engine built-in assets are **not stored in this repository or
-bundled in packages**. A clean-room MIT-licensed fallback set lives in
+bundled in packages**, and the renderer does not look them up from external Steam /
+Wallpaper Engine directories. A MIT-NC-licensed compatibility set lives in
 `crates/we-scene-render/assets-fallback/` (installed under
-`/usr/share/wallpaper-hub/assets-fallback/`) and is used automatically when no
-official assets are present. Its original PNG textures can be regenerated with
-`python3 scripts/gen_fallback_assets.py` (numpy + Pillow). For higher fidelity, install Wallpaper Engine through
-Steam or point `WE_ASSETS_DIR` at an `assets/` directory; the renderer scans native
-Steam (`~/.steam/steam`, `~/.local/share/Steam`, `~/Steam`), Flatpak Steam and Snap
-Steam roots plus libraries listed in their `libraryfolders.vdf` for
-`steamapps/common/wallpaper_engine/assets`. A non-existent `WE_ASSETS_DIR` is ignored
-and auto-detection continues.
+`/usr/share/wallpaper-hub/assets-fallback/`) and is the renderer's only asset source
+besides resources inside `scene.pkg`. Compatibility textures are rebuilt from decoded
+reference samples (channel conversion + light restyling) with
+`python3 scripts/rebuild_reference_assets.py` (numpy + Pillow); the remaining
+procedural utility textures use `scripts/gen_fallback_assets.py`, which exits without
+overwriting shipped textures unless `WPHUB_LEGACY_PROCEDURAL_ASSETS=1` is set.
 
 The crates are independent (each has its own `Cargo.lock`), so build them one at a time as
 shown above; there is no workspace-level `Cargo.toml` that would unify them.
@@ -171,10 +170,12 @@ subsystem you think is misbehaving.
 The Debian package installs both user units under
 `/usr/lib/systemd/user/`:
 
-- `wallpaper-native-kernel.service` — the independent layer-shell kernel service
-  (starts with the graphical session and keeps running when the UI exits);
-- `wallpaper-hub.service` — the UI, a pure control-plane client (pulls the kernel unit
-  in via `Wants=`, but never stops it on quit).
+- `wallpaper-native-kernel.service` — the layer-shell kernel service, bound to the UI
+  background (pulled in by `wallpaper-hub.service`; the UI exit hook stops it, and
+  `PartOf=` propagates UI service stop/restart);
+- `wallpaper-hub.service` — the UI control-plane client (pulls the kernel unit in via
+  `Wants=`; closing the window keeps its tray/background alive, quitting stops the
+  kernel).
 
 For a source build, either run the binaries in a terminal as shown above, or copy the
 units and adjust `ExecStart=` to the absolute path of your binaries:

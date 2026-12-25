@@ -26,11 +26,12 @@ Debian 13, Ubuntu 24.04/24.10/25.04/25.10/26.04 and forky.
   `/usr/share/doc/wallpaper-hub/ffmpeg/`).
 - `/usr/lib/systemd/user/wallpaper-hub.service` and
   `wallpaper-native-kernel.service`.
-- **No Wallpaper Engine assets are bundled.** `/usr/share/wallpaper-hub/assets-fallback/`
-  holds original MIT-licensed compatibility shaders/helpers, utility descriptors and
-  procedurally generated textures so scenes render without Wallpaper Engine installed. When the user's own Wallpaper Engine installation is
-  detected (native/Flatpak/Snap Steam roots, `libraryfolders.vdf` extra libraries, or
-  `WE_ASSETS_DIR`), those proprietary official assets take precedence at runtime; see
+- **No Wallpaper Engine program files or raw asset dumps are bundled or read.**
+  `/usr/share/wallpaper-hub/assets-fallback/` holds MIT-NC compatibility shaders/helpers,
+  utility descriptors and built-in textures (particle/gradient/noise/perlin textures are
+  reference-guided restyled reconstructions; constant utilities and clouds mask are
+  procedural). Together with resources inside `scene.pkg` they are the renderer's only
+  asset source; external Steam / Wallpaper Engine asset directories are not scanned. See
   `THIRD_PARTY_NOTICES.md`.
 - desktop entry, hidden `wallpaper-hub-kernel.desktop`
   (`Exec=/usr/bin/we-native`, `X-KDE-Wayland-Interfaces=org_kde_plasma_window_management`

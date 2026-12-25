@@ -61,13 +61,35 @@ def lock_packages() -> dict[tuple[str, str], str]:
     return packages
 
 
+MIT_LICENSE_TEMPLATE = """MIT License
+
+Copyright (c) 2026 Sunrise-Valley
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
+
+
 def mit_text(copyright_line: str) -> str:
-    """The project MIT text with a different copyright holder."""
-    text = (ROOT / "LICENSE").read_text(encoding="utf-8").strip()
+    """Standard MIT text for third-party vendored files (not the project license)."""
     return re.sub(
         r"Copyright \(c\) \d{4} .*",
         copyright_line,
-        text,
+        MIT_LICENSE_TEMPLATE,
         count=1,
     )
 
@@ -132,7 +154,7 @@ def main() -> None:
     lines.append("# Third-party notices")
     lines.append("")
     lines.append(
-        "Wallpaper Hub is licensed under MIT (see `LICENSE`). This file records "
+        "Wallpaper Hub is licensed under MIT-NC (see `LICENSE`). This file records "
         "third-party source files and Rust crates included in, or linked into, the "
         "project. It is an inventory, not a legal opinion."
     )
@@ -186,7 +208,7 @@ def main() -> None:
     lines.append(
         "The logo (`docs/assets/logo.svg`), the UI screenshot (`docs/assets/hub-ui.png`) "
         "and the trophy icon (`crates/wallpaper-hub/resources/icons/trophy.svg` and "
-        "`trophy.png`) are original artwork for Wallpaper Hub, licensed under MIT. The "
+        "`trophy.png`) are original artwork for Wallpaper Hub, licensed under MIT-NC. The "
         "screenshot uses synthetic gradient wallpapers; no workshop or Wallpaper Engine "
         "assets are included."
     )

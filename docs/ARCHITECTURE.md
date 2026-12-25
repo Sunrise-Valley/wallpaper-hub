@@ -63,24 +63,26 @@ nothing about surfaces; it draws into whatever FBO / dmabuf it is given. That sp
 what makes the offline single-frame CLI possible: same renderer, same scene, no
 compositor.
 
-Renderer shader/resource lookup is `scene.pkg` → optional user-supplied Wallpaper Engine
-asset directory (Steam auto-detected or `WE_ASSETS_DIR`) → built-in MIT-licensed fallback
+Renderer shader/resource lookup is `scene.pkg` → built-in MIT-NC-licensed compatibility
 assets in `crates/we-scene-render/assets-fallback/` (installed as
-`/usr/share/wallpaper-hub/assets-fallback/`). The fallback set contains original
-compatible shader/helper implementations, minimal utility-layer descriptors and
-procedurally generated fallback textures, and is used automatically when official
-assets are not installed.
+`/usr/share/wallpaper-hub/assets-fallback/`). The renderer never scans or loads external
+Wallpaper Engine / Steam asset directories. The built-in set contains compatible
+shader/helper implementations, minimal utility-layer descriptors and fallback textures
+(procedural constants/cloud mask plus reference-guided restyled particle, gradient and
+noise/perlin textures).
 
-The UI is a **pure client** of the kernel service. The kernel runs as the independent
-user service `wallpaper-native-kernel.service` (it starts with the graphical session and
-keeps running when the UI exits); all privileged Wayland protocols, media decoding and
-audio stay in that host service.
+The UI is the control-plane client of the kernel service. The kernel runs as the user
+service `wallpaper-native-kernel.service`, bound to the UI's background lifecycle:
+closing the main window keeps the UI in the tray so the kernel keeps rendering; exiting
+the UI (tray quit / SIGTERM) or stopping `wallpaper-hub.service` stops the kernel as well
+(the UI exit hook stops the service; `PartOf=` in the kernel unit propagates UI service
+stop/restart). All privileged Wayland protocols, media decoding and audio stay in that
+host service.
 
 Two dependency-free shared crates sit underneath these blocks:
 
-* `we-core` — XDG paths, library-root resolution, Steam library/VDF parsing and
-  Wallpaper Engine asset discovery. The UI, kernel and renderer re-export the same rules
-  instead of keeping mirrored copies.
+* `we-core` — XDG paths, library-root resolution and Steam Workshop library/VDF parsing.
+  The UI, kernel and renderer re-export the same rules instead of keeping mirrored copies.
 * `we-protocol` — wire protocol version/service constants, `hello` handshake, JSON scalar
   helpers and the event-envelope format shared by both ends of the control plane.
 

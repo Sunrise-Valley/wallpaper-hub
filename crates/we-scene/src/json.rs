@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! WE 的 JSON **方言**宽容层（**默认关**，两个互相独立的开关）。
 //!

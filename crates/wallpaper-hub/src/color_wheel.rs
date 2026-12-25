@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! 圆形色盘：**Hue 环 + 内部 SV 方块 + 当前色预览 + 数值输出**。
 //!

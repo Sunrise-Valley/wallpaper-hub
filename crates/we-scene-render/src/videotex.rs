@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //!
 //! **`.tex` 内嵌 MP4 视频贴图**（`Payload::Mp4`）：内存里的 MP4 由 C shim 解码成
 //! RGBA 帧，后台线程按场景时刻逐帧推进，渲染线程把新帧 `glTexSubImage2D` 上传。

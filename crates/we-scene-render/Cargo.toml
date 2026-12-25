@@ -2,7 +2,7 @@
 name = "we-scene-render"
 version = "0.2.0"
 edition = "2021"
-license = "MIT"
+license = "LicenseRef-MIT-NC"
 description = "GL/EGL scene renderer: pass pipeline, puppet meshes, effect chain, render targets, masks, linked layers"
 
 [lib]

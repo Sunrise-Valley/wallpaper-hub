@@ -5,16 +5,27 @@ Source: https://github.com/Sunrise-Valley/wallpaper-hub
 
 Files: *
 Copyright: 2026 Sunrise-Valley
-License: MIT
+License: MIT-NC
+ MIT Non-Commercial License (MIT-NC)
+ SPDX-License-Identifier: LicenseRef-MIT-NC
+ .
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
- furnished to do so, subject to the following conditions:
+ furnished to do so, for non-commercial purposes only, subject to the
+ following conditions:
  .
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
+ .
+ "Non-commercial purposes" means personal, educational, research, or other
+ uses that are not intended for or directed toward commercial advantage or
+ monetary compensation. Commercial use - including selling, licensing, or
+ renting the Software, incorporating it into a commercial product or paid
+ service, or using it to generate revenue - is not permitted without a separate
+ written commercial license from the copyright holder.
  .
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
@@ -27,10 +38,11 @@ Comment: The binaries link statically against third-party Rust crates under
  MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 and similar licenses. See
  /usr/share/doc/wallpaper-hub/THIRD_PARTY_NOTICES.md for the inventory; full
  license texts are in the upstream crates.
- Wallpaper Engine official built-in assets are NOT included in this package.
- Scenes that reference engine shaders/models read them from the user's own
- Wallpaper Engine installation in Steam (or WE_ASSETS_DIR); those assets remain
- the property of Wallpaper Engine and its rights holders.
+ Wallpaper Engine program files and original built-in asset dumps are NOT
+ included in this package and are not read at runtime. Built-in compatibility
+ assets are installed under /usr/share/wallpaper-hub/assets-fallback/ and are
+ distributed under the MIT-NC license; compatibility textures are reference-guided
+ restyled reconstructions and raw reference files are not bundled.
 
 Files: crates/wallpaper-hub/proto/control.proto
        crates/wallpaper-hub/proto/filter.proto
@@ -70,7 +82,7 @@ Files: docs/assets/logo.svg
        crates/wallpaper-hub/resources/icons/trophy.svg
        crates/wallpaper-hub/resources/icons/trophy.png
 Copyright: 2026 Sunrise-Valley
-License: MIT
+License: MIT-NC
 Comment: Original artwork. The UI screenshot uses synthetic gradient wallpapers;
  no workshop or Wallpaper Engine assets are included.
 
@@ -91,4 +103,4 @@ Comment: Private FFmpeg 8.0.1 runtime bundled inside /usr/lib/wallpaper-hub so u
  --disable-gpl --disable-nonfree --disable-network --enable-vaapi; license texts and
  build notes are installed in /usr/share/doc/wallpaper-hub/ffmpeg/. Rebuild recipe:
  packaging/ffmpeg/Dockerfile + packaging/ffmpeg/build-bundle.sh. These files are NOT
- covered by the project's MIT license.
+ covered by the project's MIT-NC license.

@@ -1,4 +1,4 @@
-// Clean-room fallback tangent-space helpers (MIT).
+// Clean-room fallback tangent-space helpers (MIT-NC).
 #ifndef WBH_COMMON_VERTEX_H
 #define WBH_COMMON_VERTEX_H
 #include "common.h"

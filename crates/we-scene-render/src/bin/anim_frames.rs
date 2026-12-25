@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! `anim_frames`：把同一条壁纸在**多个时间点**的渲染拼成一张横向拼图（"看 puppet 在动"）。
 //!

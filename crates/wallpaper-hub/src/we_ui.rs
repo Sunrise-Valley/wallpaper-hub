@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! 界面皮肤：**跟随系统主题** + WE 的布局尺寸。
 //!

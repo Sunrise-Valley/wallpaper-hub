@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! Kernel-side path helpers. The shared XDG rules live in
 //! `we-core::paths`; this module only keeps the kernel's legacy-data migration

@@ -1,4 +1,4 @@
-// Clean-room fallback solid-colour layer vertex shader (MIT).
+// Clean-room fallback solid-colour layer vertex shader (MIT-NC).
 uniform mat4 g_ModelViewProjectionMatrix;
 attribute vec3 a_Position;
 attribute vec2 a_TexCoord;

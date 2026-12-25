@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! **单实例 + 唤醒**：任务栏/启动器图标再点一次，不是开第二个窗口，而是把**原来那个**拿回来。
 //!

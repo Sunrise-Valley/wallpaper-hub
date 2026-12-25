@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! Hub-side path helpers. The shared XDG rules live in `we-core::paths`;
 //! this module keeps the Hub's one-time cosmic-config migration.

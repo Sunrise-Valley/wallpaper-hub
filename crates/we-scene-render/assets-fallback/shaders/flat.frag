@@ -1,4 +1,4 @@
-// Clean-room fallback solid-colour layer fragment shader (MIT).
+// Clean-room fallback solid-colour layer fragment shader (MIT-NC).
 uniform vec3 g_Color;
 uniform float g_Alpha;
 

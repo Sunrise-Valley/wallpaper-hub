@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! **跨工坊依赖扫描**：只找出「本包里真的没有」的引用。
 //!

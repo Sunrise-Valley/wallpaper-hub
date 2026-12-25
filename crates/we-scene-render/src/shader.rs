@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //! WE shader 的加载与适配。
 //! 三件事：
 //!
@@ -448,7 +448,7 @@ pub fn load_shader(
     let raw = lookup(&format!("{name}.{ext}"), pkg, pkg_bytes, assets)
         .ok_or_else(|| {
             format!(
-                "找不到 shader {name}.{ext}（scene.pkg、WE_ASSETS_DIR 和 Steam 中已安装的 Wallpaper Engine assets 都没有；引用引擎内置资产的场景需要安装 Wallpaper Engine 或配置 WE_ASSETS_DIR）"
+                "找不到 shader {name}.{ext}（scene.pkg 和内置兼容资产中都没有）"
             )
         })?;
     let expanded = resolve_includes(&raw, pkg, pkg_bytes, assets, 0);

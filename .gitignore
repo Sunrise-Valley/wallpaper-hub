@@ -3,8 +3,8 @@ target/
 **/target/
 
 # Workshop/extracted wallpaper content is normally not committed.
-# Wallpaper Engine official built-in assets are user-supplied (auto-detected from
-# the user's Steam installation) and are never bundled/tracked in this repository.
+# Wallpaper Engine official built-in assets are never bundled/tracked in this
+# repository; the renderer uses its own built-in compatibility assets instead.
 we-assets/
 *.pkg
 *.tex

@@ -145,8 +145,9 @@ system ffmpeg/libav packages are not required.
 Source rebuild recipe: packaging/ffmpeg/Dockerfile and packaging/ffmpeg/build-bundle.sh.
 FFREADME
 
-# Built-in clean-room compatibility assets (MIT): used when the user has no
-# Wallpaper Engine official assets installed, or when no official asset exists.
+# Built-in compatibility assets (MIT-NC; textures reference-guided restyled): the renderer uses only
+# these and resources inside scene.pkg; official Wallpaper Engine assets are
+# never bundled or read.
 mkdir -p "$STAGE/usr/share/wallpaper-hub/assets-fallback"
 cp -a crates/we-scene-render/assets-fallback/. "$STAGE/usr/share/wallpaper-hub/assets-fallback/"
 
@@ -176,8 +177,8 @@ install -m 0644 crates/wallpaper-hub/resources/app.metainfo.xml \
 install -m 0644 crates/wallpaper-hub/resources/icons/hicolor/scalable/apps/icon.svg \
   "$STAGE/usr/share/icons/hicolor/scalable/apps/io.github.sunrise_valley.wallpaper_hub.svg"
 
-# Official Wallpaper Engine assets are NOT bundled: the renderer auto-detects the
-# user's own Steam installation (steamapps/common/wallpaper_engine/assets).
+# Official Wallpaper Engine assets are NOT bundled or read: the renderer uses
+# only scene.pkg resources and the built-in compatibility assets above.
 
 # AppStream is what software centers read. Validate when the tool is available;
 # do not make the build depend on it (release rootfs images may not ship it).
@@ -261,9 +262,8 @@ EXTRA_DEPS="libegl1, libvulkan1, python3"
 
 # Recommend, do not depend: video wallpapers need ffmpeg and the UI's wgpu path
 # needs a Vulkan driver, but neither is required to play scene wallpapers.
-# Steam is not a package dependency: self-contained scenes and local libraries
-# work without it. If the user owns Wallpaper Engine on Steam, the renderer
-# auto-detects its assets directory for scenes that reference engine shaders/models.
+# Steam is not a package dependency: local libraries and built-in compatibility
+# assets work without it. Official Wallpaper Engine assets are not bundled or read.
 RECOMMENDS="mesa-vulkan-drivers"
 
 INSTALLED_SIZE="$(du -sk --exclude=DEBIAN "$STAGE" | cut -f1)"
@@ -285,10 +285,10 @@ Description: native Wallpaper Engine scene wallpaper engine for Wayland
  wlr-layer-shell background layer, one surface per output. No Wine, no Electron,
  no WebView, no CEF.
  .
- Official Wallpaper Engine built-in assets are not bundled. Scenes that
- reference engine shaders/models require a locally installed Wallpaper Engine
- (Steam); the renderer locates it automatically in Steam libraries (native,
- Flatpak or Snap) or via WE_ASSETS_DIR.
+ Official Wallpaper Engine built-in assets are not bundled or read. Built-in
+ MIT-NC compatibility assets under
+ /usr/share/wallpaper-hub/assets-fallback let scenes render out of the box;
+ resources inside scene.pkg take precedence.
  .
  The package ships two binaries: we-native, the layer-shell kernel that draws the
  wallpaper and owns the control plane, and wallpaper-hub, the COSMIC front-end
@@ -299,8 +299,8 @@ Description: native Wallpaper Engine scene wallpaper engine for Wayland
  /usr/lib/wallpaper-hub (LGPL; no system ffmpeg/libav package is required);
  Recommends only covers Vulkan drivers for the UI. Wallpapers are read from plain
  directories on disk (library roots, default ~/Pictures/Wallpapers); self-contained
- scenes play without Steam, while scenes using Wallpaper Engine built-in assets need
- a local Steam installation of Wallpaper Engine or WE_ASSETS_DIR.
+ scenes play without Steam; resources inside scene.pkg and the built-in
+ compatibility assets are the only renderer asset sources.
 EOF
 
 # ----------------------------------------------------------- timestamps ----

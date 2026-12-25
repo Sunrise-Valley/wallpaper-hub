@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //! 慢圈归因的时间戳——默认关，零行为变化。
 //! 为什么要有它：主循环偶尔单圈阻塞数秒（的 8.4 s 现场），看门狗只能告诉你
 //! "落后了"，告诉不了"落后在哪一段"。光靠阶段名（poll/scene）也分不清

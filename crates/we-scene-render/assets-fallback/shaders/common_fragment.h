@@ -1,4 +1,4 @@
-// Clean-room fallback fragment helpers (MIT).
+// Clean-room fallback fragment helpers (MIT-NC).
 #ifndef WBH_COMMON_FRAGMENT_H
 #define WBH_COMMON_FRAGMENT_H
 #include "common.h"

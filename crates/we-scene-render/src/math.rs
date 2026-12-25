@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! 最小 4×4 矩阵（不引第三方数学库）。存储是 **OpenGL 的列主序**：`m[c*4 + r]`。
 //!

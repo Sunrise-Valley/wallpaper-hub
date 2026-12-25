@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //! Wallpaper Engine `scene` 渲染器（可复用库）。
 //! 能力：解析 `scene.pkg` / `scene.json` → 图层（图片→模型 json→材质 json→shader）→
 //! **跑壁纸自带的 shader** → 逐趟特效链（`effect.json` 的 fbos / passes / bind / combos /
@@ -4693,32 +4693,11 @@ fn cap_texture(img: image::RgbaImage, cap: u32, what: &str) -> image::RgbaImage 
 }
 
 impl SceneRenderer {
-    /// 用户自己的 Wallpaper Engine 内置资产（shaders/models/effects/...）。
+    /// Built-in compatibility assets shipped with Wallpaper Hub.
     ///
-    /// 本仓库与安装包**不包含**官方资产；引用引擎内置资产的场景需要本机已通过
-    /// Steam 安装 Wallpaper Engine（app 431960）。查找顺序：
-    /// 1. `WE_ASSETS_DIR`（存在且是目录时生效：开发/特殊安装的手动覆盖）；
-    /// 2. 自动扫描本机 Steam 目录（原生 / Flatpak / Snap）及其
-    ///    `libraryfolders.vdf` 中的额外库，查找
-    ///    `steamapps/common/wallpaper_engine/assets`。
-    pub fn external_assets() -> PathBuf {
-        let explicit = std::env::var_os("WE_ASSETS_DIR").map(PathBuf::from);
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-        let official = assets::resolve_external_assets(
-            explicit.as_deref(),
-            home.as_deref(),
-            xdg_data_home.as_deref(),
-        );
-        if official.is_dir() {
-            official
-        } else {
-            Self::fallback_assets()
-        }
-    }
-
-    /// Clean-room built-in fallback assets shipped with Wallpaper Hub. Used when
-    /// no official Wallpaper Engine assets directory is present.
+    /// These are the only asset files the renderer uses besides resources inside
+    /// the scene package itself. External Wallpaper Engine / Steam asset
+    /// directories are never scanned or loaded.
     pub fn fallback_assets() -> PathBuf {
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Some(p) = std::env::var_os("WE_FALLBACK_ASSETS_DIR").map(PathBuf::from) {
@@ -4817,7 +4796,7 @@ impl SceneRenderer {
         if std::env::var_os("WE_DEBUG_ANIMPHASE").is_some() {
             eprintln!("[动画相位] 从 scene.json 解析出 {n_start} 条起始帧");
         }
-        let assets = Self::external_assets();
+        let assets = Self::fallback_assets();
 
         let scene_w = scene.general.orthographic.width;
         let scene_h = scene.general.orthographic.height;

@@ -1,6 +1,6 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //!
-//! Wallpaper Engine built-in assets lookup lives in `we-core::steam` so the
-//! renderer, kernel and Hub share the same Steam discovery/VDF rules.
+//! Shared constants for the renderer's built-in compatibility assets.
 
-pub use we_core::steam::*;
+/// Sentinel path returned when the built-in assets directory cannot be found.
+pub const MISSING_ASSETS_PATH: &str = "/nonexistent/wallpaper-hub-assets";

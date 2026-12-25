@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! 本地壁纸库：**不经过任何 daemon**，直接扫磁盘上的壁纸目录建列表。
 //!

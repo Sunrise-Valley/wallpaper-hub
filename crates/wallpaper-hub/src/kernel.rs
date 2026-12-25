@@ -1,16 +1,22 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
-//! 内核服务（`wallpaper-native-kernel.service`）生命周期 —— **Hub 是纯客户端**。
+//! 内核服务（`wallpaper-native-kernel.service`）生命周期 —— **绑定 UI 后台**。
 //!
 //! 规则：
 //!
-//! 1. **内核服务独立存在**：宿主上由 systemd 用户服务托管、随图形会话启动与停止。
-//!    界面只是控制面客户端，退出界面（托盘「退出」/ SIGTERM / SIGINT）**不会**停止内核，
-//!    壁纸继续显示。
-//! 2. **启动方便**：宿主上 socket 不存在且服务未 active 时，界面可以请求
-//!    `systemctl --user start` 拉起服务；但不会记录“归属”，也不会在退出时停掉它。
-//! 3. **重启内核**：通过 `systemctl --user restart` 请求服务管理器重启。
+//! 1. **内核随 UI 后台存在**：界面在托盘/后台运行时，宿主上的 systemd 用户服务
+//!    持续渲染壁纸；关闭主窗口只是收起窗口，界面后台还在，所以内核继续运行。
+//! 2. **退出 UI 即关闭壁纸**：托盘「退出」/ SIGTERM / SIGINT / 停止 `wallpaper-hub.service`
+//!    时，[`shutdown`] 会停止内核服务；systemd unit 用 `PartOf=wallpaper-hub.service`
+//!    跟随 UI 服务的停止/重启。桌面图标直接启动的 UI 进程不在该 service 内，由同一
+//!    退出钩子负责停止内核（不能用 `BindsTo`：它会在启动内核时反向拉起 hub service，
+//!    重复实例在单实例 socket 上退出后反而把内核停掉）。
+//! 3. **启动方便**：宿主上 socket 不存在且服务未 active 时，界面可以请求
+//!    `systemctl --user start` 拉起服务；如果检测到手动启动的 `we-native` 也会复用，
+//!    并在退出时通过控制面 `quit` 一并停止。
+//! 4. **重启内核**：通过 `systemctl --user restart` 请求服务管理器重启。
 
+use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -32,16 +38,16 @@ pub enum BootOutcome {
     AlreadyActive,
     /// systemd unit 没 active，但已经有一个 `we-native` 进程/socket 在跑 —— 复用。
     AttachedExternal,
-    /// 本次由客户端请求 `systemctl --user start` 拉起（服务独立运行，退出界面不停）。
+    /// 本次由客户端请求 `systemctl --user start` 拉起（随界面后台运行，退出界面时停止）。
     StartedByUs,
 }
 
 impl BootOutcome {
     pub fn note(self) -> &'static str {
         match self {
-            Self::AlreadyActive => "内核服务已在运行（独立服务；退出界面不会停止）",
-            Self::AttachedExternal => "检测到已运行的 we-native（独立进程；退出界面不会停止）",
-            Self::StartedByUs => "已启动内核服务（独立运行；退出界面不会停止）",
+            Self::AlreadyActive => "内核服务已在运行（随界面后台运行；退出界面时停止）",
+            Self::AttachedExternal => "检测到已运行的 we-native（随界面后台托管；退出界面时停止）",
+            Self::StartedByUs => "已启动内核服务（随界面后台运行；退出界面时停止）",
         }
     }
 }
@@ -114,7 +120,7 @@ pub fn process_running() -> bool {
 ///
 /// **阻塞**（最多 `systemctl start` + 12 秒 socket 等待）—— 调用方必须放在后台线程里
 /// （见 `app.rs` 的 `Message::KernelBoot`），否则 UI 会卡在启动画面上。
-/// 纯客户端语义：这里只负责让服务可用，退出界面时不会停止它。
+/// 内核服务绑定当前 UI 后台：这里负责让服务可用，退出 UI 时由 [`shutdown`] 停止。
 pub fn ensure_running() -> Result<BootOutcome, String> {
     let sock = crate::wp::native::sock_path();
     if UnixStream::connect(&sock).is_ok() {
@@ -192,15 +198,55 @@ pub fn restart() -> Result<(), String> {
     Ok(())
 }
 
-/// 界面退出钩子：纯客户端**不会停止内核服务**，只在日志里留一行。
+/// 界面退出钩子：停止与当前 UI 绑定的内核服务（systemd 服务或手动启动的 we-native）。
 /// 托盘「退出」、SIGTERM/SIGINT、`AppModel::drop`、`main` 都会调；幂等。
 pub fn shutdown() {
     if SHUTDOWN_LOGGED.swap(true, Ordering::SeqCst) {
         return;
     }
-    eprintln!(
-        "[kernel] 界面退出：内核服务继续独立运行（停止壁纸请用 systemctl --user stop {UNIT}）"
-    );
+    let was_active = is_active();
+    match systemctl(&["stop", UNIT]) {
+        Ok(out) if out.status.success() => {
+            if was_active {
+                eprintln!("[kernel] 界面退出：已停止内核服务 {UNIT}（壁纸已关闭）");
+                return;
+            }
+        }
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            eprintln!("[kernel] 停止内核服务失败：{}", err.trim());
+        }
+        Err(e) => eprintln!("[kernel] 停止内核服务失败：{e}"),
+    }
+    // systemd unit 不在 active（例如开发时手动起的 we-native 或旧 socket）：
+    // 通过控制面 quit 显式收掉，避免退出 UI 后内核还留在后台。
+    if quit_running_kernel() {
+        eprintln!("[kernel] 界面退出：已停止内核（壁纸已关闭）");
+    } else if !was_active {
+        eprintln!("[kernel] 界面退出：内核未运行");
+    }
+}
+
+/// 直接给内核控制面发 `quit`（用于 systemd unit 之外的残留/手动进程）。
+/// 返回 true 表示 socket 可连并已发出退出请求。
+fn quit_running_kernel() -> bool {
+    let sock = crate::wp::native::sock_path();
+    let Ok(mut stream) = UnixStream::connect(&sock) else {
+        return false;
+    };
+    let req = format!("{}\n", crate::wp::native::cmd_quit());
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let _ = stream.flush();
+    // 等内核关掉监听 socket（最多 1.5 秒），避免 UI 先退出留下短暂残留。
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        if UnixStream::connect(&sock).is_err() || Instant::now() >= deadline {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// SIGTERM / SIGINT → 一条 `Message::Signal`，走和托盘「退出」完全相同的退出路径。
@@ -260,14 +306,14 @@ mod tests {
     }
 
     #[test]
-    fn boot_outcomes_are_pure_client_notes() {
+    fn boot_outcome_notes_describe_bound_lifecycle() {
         for o in [
             BootOutcome::AlreadyActive,
             BootOutcome::AttachedExternal,
             BootOutcome::StartedByUs,
         ] {
             let note = o.note();
-            assert!(note.contains("不会停止"), "退出界面不应停止内核：{note}");
+            assert!(note.contains("退出界面时停止"), "内核应随 UI 退出停止：{note}");
         }
     }
 

@@ -1,4 +1,4 @@
-// Clean-room fallback particle helpers (MIT).
+// Clean-room fallback particle helpers (MIT-NC).
 #ifndef WBH_COMMON_PARTICLES_H
 #define WBH_COMMON_PARTICLES_H
 #include "common.h"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 // Generates the Rust bindings for the control-plane data model (prost).
 // protoc comes from protoc-bin-vendored, so no system protobuf compiler is needed.
 // The .proto files under proto/ describe the wallpaper-entry / filter data model.

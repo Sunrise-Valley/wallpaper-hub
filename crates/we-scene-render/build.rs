@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //! 编译 `c/av_decode.c`（视频 0 拷贝用的进程内 VAAPI 解码）并链接 libav*。
 //! 为什么解码这半边放在 C：`AVCodecContext` / `AVHWFramesContext` 的字段布局随 ffmpeg
 //! 版本变，手抄成 Rust FFI 既长又没法校验。放 C 里由**真头文件**保证正确，Rust 侧只看到

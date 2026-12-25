@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! 作者嵌入的**宣传图**：从壁纸自己的工程文件里**遍历**找出来，不按壁纸名特判。
 //!

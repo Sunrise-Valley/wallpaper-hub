@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! COSMIC 合成器专用的小工具 —— `zcosmic_toplevel_manager_v1` 的
 //! `activate` / `set_minimized` / `close`，以及 `--toplevels` 诊断。

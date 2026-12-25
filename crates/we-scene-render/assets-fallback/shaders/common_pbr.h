@@ -1,4 +1,4 @@
-// Clean-room fallback lighting helpers (MIT). Simplified Lambert/Blinn shading.
+// Clean-room fallback lighting helpers (MIT-NC). Simplified Lambert/Blinn shading.
 #ifndef WBH_COMMON_PBR_H
 #define WBH_COMMON_PBR_H
 #include "common.h"

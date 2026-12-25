@@ -1,11 +1,11 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! 托盘（StatusNotifierItem）：主窗口关闭之后**唯一**能把它找回来的入口。
 //!
 //! 菜单只有两项 —— `显示主窗口` / `退出`：
 //!
 //! * 点图标（左键 Activate）也等于「显示主窗口」；
-//! * `退出` 只发一条 [`Message::Quit`]，收尾（退出界面；内核服务继续运行）在 app 里
+//! * `退出` 只发一条 [`Message::Quit`]，收尾（退出界面并停止绑定的内核）在 app 里
 //! 走**同一条** `quit` 路径，托盘自己不碰 systemctl（否则退出逻辑就有两份）。
 //!
 //! ksni 的 blocking API 在**自己的线程**里跑 D-Bus 服务，回调只做一次 `mpsc::send`

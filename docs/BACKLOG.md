@@ -2,9 +2,17 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
+## 已完成（包含在 v1.1.15）
+
+- **发布准备（2026-12-25）**：版本号升至 `1.1.15`；构建通用 deb `wallpaper-hub_1.1.15_amd64.deb`（`43f4597d…`，glibc ≥ 2.39）与 `wallpaper-hub-1.1.15-1.x86_64.rpm`（`6cee844b…`）。测试：`we-core` 18 passed（1 ignored）、`we-protocol` 7、`we-scene` 45、`we-scene-render` 347、`we-native` 127、`wallpaper-hub` 237 passed（6 ignored）。
+- **移除外部 assets 查找，仅使用内置兼容资产**：渲染器固定使用 `scene.pkg` → `/usr/share/wallpaper-hub/assets-fallback/`，移除 `WE_ASSETS_DIR`、Steam assets 扫描及 `we-core::steam` 对应的 resolver 与单测；README、官网、文档、man page、systemd unit 与 deb/RPM 打包描述同步，缺失 shader 的报错信息同步更新。
+- **许可证改为 MIT-NC**：项目许可证改为 MIT Non-Commercial（MIT-NC，SPDX `LicenseRef-MIT-NC`），更新 `LICENSE`、6 个 Cargo 清单、项目自有源文件 SPDX 头、AppStream、deb copyright、RPM spec、README、官网、CONTRIBUTING、THIRD_PARTY_NOTICES、fallback 资产 README/生成器与 PNG 元数据；第三方组件许可证保持不变。
+- **内置贴图按参考样本对照复刻（2026-12-24）**：新增 `scripts/rebuild_reference_assets.py`，重建 25 张粒子贴图及 `util/perlin_256`、`util/noise`、两张 gradient；修复 fog/smoke 形态与平滑序列帧、normal 通道布局、`misc/wave` 32 帧元数据；旧 `gen_fallback_assets.py` 默认不覆盖已发布贴图；同步更新资产来源说明（参考样本重绘，不再声称纯 clean-room）。
+- **内核服务重新绑定 UI 后台生命周期（2026-12-24）**：关闭主窗口只收起窗口、UI 继续留在托盘后台，内核继续渲染；托盘「退出」/ SIGTERM / 停止 `wallpaper-hub.service` 时 `kernel::shutdown` 停止内核并关闭壁纸（手动启动的 `we-native` 走控制面 `quit` 兜底），systemd 内核 unit 使用 `PartOf=wallpaper-hub.service` 与 `After=wallpaper-hub.service`，`wallpaper-hub.service` 不再 `After=` 内核避免启动环；修复桌面图标直接启动 UI 时内核被 `BindsTo` 误停的问题（桌面实例不在 hub service 内，改由 UI 退出钩子停止内核）。文档、man page 与 `--help` 同步更新。
+
 ## 已完成（包含在 v1.1.14）
 
-- **开箱即用内置兼容渲染资产（2026-12-22）**：新增 clean-room MIT `crates/we-scene-render/assets-fallback/`（基础/粒子/工具层 shader、公共 helper、工具层描述、`scripts/gen_fallback_assets.py` 程序化 PNG 纹理与采样/精灵表元数据）；官方 assets 缺失时自动回退，`scene.pkg` 与官方 assets 仍保持优先。补强混合、blur、3D 粒子旋转、精灵表 UV/翻转、shape 投影与 composelayer 透传层；26 个本地场景隔离官方 assets 全部成功渲染，抽检差异大幅缩小。
+- **开箱即用内置兼容渲染资产（2026-12-22）**：新增 MIT `crates/we-scene-render/assets-fallback/`（基础/粒子/工具层 shader、公共 helper、工具层描述、内置 PNG 纹理（参考样本重绘 + 程序化工具贴图）与采样/精灵表元数据）；官方 assets 缺失时自动回退，`scene.pkg` 与官方 assets 仍保持优先。补强混合、blur、3D 粒子旋转、精灵表 UV/翻转、shape 投影与 composelayer 透传层；26 个本地场景隔离官方 assets 全部成功渲染，抽检差异大幅缩小。
 - **发布准备（2026-12-22）**：版本号升至 `1.1.14`；构建通用 deb `wallpaper-hub_1.1.14_amd64.deb`（`61b6a9cf…`，glibc ≥ 2.39）与 `wallpaper-hub-1.1.14-1.x86_64.rpm`（`507d2898…`）。测试：`we-core` 23、`we-protocol` 7、`we-scene` 45、`we-scene-render` 347、`we-native` 127、`wallpaper-hub` 237 passed / 6 ignored。
 
 ## 已完成（包含在 v1.1.13）

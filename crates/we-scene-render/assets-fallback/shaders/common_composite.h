@@ -1,11 +1,11 @@
-// Clean-room fallback composite helpers (MIT).
+// Clean-room fallback composite helpers (MIT-NC).
 #ifndef WBH_COMMON_COMPOSITE_H
 #define WBH_COMMON_COMPOSITE_H
 #include "common.h"
 #include "common_blending.h"
-uniform float g_CompositeAlpha;
-uniform vec2 g_CompositeOffset;
-uniform vec3 g_CompositeColor;
+uniform float g_CompositeAlpha; // {"material":"compositealpha","default":1}
+uniform vec2 g_CompositeOffset; // {"material":"compositeoffset","default":"0 0"}
+uniform vec3 g_CompositeColor; // {"material":"compositecolor","default":"1 1 1"}
 
 vec2 ApplyCompositeOffset(vec2 texCoords, vec2 textureResolution) {
 #if COMPOSITE != 0

@@ -1,4 +1,4 @@
-// Clean-room fallback fragment shader for Wallpaper Hub (MIT).
+// Clean-room fallback fragment shader for Wallpaper Hub (MIT-NC).
 uniform sampler2D g_Texture0;
 
 #ifndef VERSION

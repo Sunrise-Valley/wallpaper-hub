@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 // Wallpaper Hub —— COSMIC 原生壁纸中继客户端
 //
@@ -664,14 +664,14 @@ pub enum Message {
     /// 内核起不来时横幅上的「重试」
     RetryKernel,
     /// 主窗口收到关闭请求（X / Alt-F4 / 合成器关闭）⇒ **真正关闭窗口**。
-    /// 前台不留任何窗口；进程、托盘、内核都继续活着（iced daemon 零窗口不退出）。
+    /// 前台不留任何窗口；进程和托盘（UI 后台）继续活着，内核继续渲染（iced daemon 零窗口不退出）。
     WindowClose(window::Id),
     /// 某个窗口/表面**真的**销毁了（`on_close_requested` ← `SurfaceClosed`）。
     /// 主窗口在这里把 `core.main_window_id` 清空，托盘下次「显示主窗口」才会重建。
     WindowDestroyed(window::Id),
     /// 托盘「显示主窗口」（或左键点托盘图标）
     ShowWindow,
-    /// 托盘「退出」：唯一退出口（退出界面；内核服务继续独立运行）
+    /// 托盘「退出」：唯一退出口（退出界面后台，并停止绑定的内核服务）
     Quit,
     /// SIGTERM / SIGINT：与托盘「退出」走**同一条** `quit`
     Signal(String),
@@ -1834,7 +1834,7 @@ impl cosmic::Application for AppModel {
             Message::WinEvent(s) => eprintln!("[win-event] {s}"),
             Message::Pointer(s) => eprintln!("[pointer] {s}"),
 
-            // ── 生命周期：确保内核服务可连（纯客户端；退出界面不停内核）──────────
+            // ── 生命周期：确保内核服务可连（内核绑定 UI 后台；退出 UI 时一起停止）──
             Message::KernelBoot => {
                 self.kernel_boot = KernelBoot::Starting;
                 eprintln!("[kernel] 启动：确保内核服务在跑（后台线程，最多等 12 秒 socket）");
@@ -3872,7 +3872,7 @@ impl cosmic::Application for AppModel {
 }
 
 /// 最后一道闸：事件循环以**任何**方式结束（托盘退出 / 信号 / 意外返回）时
-/// 收尾界面自己的资源。内核服务独立运行，`kernel::shutdown` 只会记一行日志、不会停内核。
+/// 收尾界面自己的资源，并停止与 UI 后台绑定的内核服务。
 impl Drop for AppModel {
     fn drop(&mut self) {
         kernel::shutdown();
@@ -3898,7 +3898,7 @@ impl AppModel {
             tasks.push(Task::done(cosmic::Action::Surface(action)));
         }
 
-        eprintln!("[window] 关闭主窗口 {id:?}（无隐藏窗口；进程/托盘/内核继续）");
+        eprintln!("[window] 关闭主窗口 {id:?}（无隐藏窗口；UI 后台/托盘与内核继续）");
         tasks.push(window::close::<cosmic::Action<Message>>(id));
         Task::batch(tasks)
     }
@@ -4075,10 +4075,11 @@ impl AppModel {
 
     /// **唯一**的退出路径：托盘「退出」、SIGTERM、SIGINT 都走到这里。
     ///
-    /// 纯客户端语义：退出界面只收尾界面自己的托盘/单实例 socket；内核服务由
-    /// systemd/宿主独立托管，壁纸继续显示（`kernel::shutdown` 幂等且只记日志）。
+    /// 内核服务绑定 UI 后台：退出界面时先停止内核（关闭壁纸），再收尾托盘和单实例
+    /// socket；`kernel::shutdown` 幂等，systemd unit 用 `PartOf=wallpaper-hub.service`
+    /// 在停止/重启 UI 服务时再传播一次。
     fn quit(&mut self) -> Task<cosmic::Action<Message>> {
-        eprintln!("[quit] 退出界面（内核服务独立运行，壁纸保持显示）");
+        eprintln!("[quit] 退出界面并停止内核（壁纸关闭）");
         kernel::shutdown();
         // 托盘图标先摘掉：进程还要退一小会儿，别在面板上留个点不动的死图标。
         tray::shutdown();
@@ -6504,7 +6505,7 @@ impl AppModel {
 /// 为什么需要它：会话锁屏时 layer surface 会被销毁，而内核**不会重建自己的 surface**，于是变成
 /// 「进程活着、socket 活着、帧也照收，但屏幕上什么都没有」的僵尸状态 —— 表现为：渲染器在跑、
 /// `apply` 也成功，可桌面上看不出任何变化。重启内核即可恢复。
-/// 重启 systemd 用户服务（纯客户端请求服务管理器）。
+/// 重启 systemd 用户服务（请求服务管理器重启）。
 fn restart_native_kernel() -> Result<String, String> {
     crate::kernel::restart().map(|_| "已重启内核服务".into())
 }

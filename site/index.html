@@ -40,10 +40,10 @@
     "description": "Native Linux renderer for Wallpaper Engine scene wallpapers on Wayland.",
     "url": "https://sunrise-valley.github.io/wallpaper-hub/",
     "downloadUrl": "https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest",
-    "softwareVersion": "1.1.14",
+    "softwareVersion": "1.1.15",
     "applicationCategory": "DesktopEnhancementApplication",
     "operatingSystem": "Linux",
-    "license": "https://opensource.org/licenses/MIT",
+    "license": "https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/LICENSE",
     "screenshot": "https://sunrise-valley.github.io/wallpaper-hub/assets/hub-ui.png",
     "offers": {
       "@type": "Offer",
@@ -70,7 +70,7 @@
         "name": "Do I need Wallpaper Engine or Steam installed?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Partly. Wallpaper Hub reads scene.pkg projects directly, and scenes that pack their shaders/models inside scene.pkg play without Wallpaper Engine. Scenes that reference Wallpaper Engine's official built-in assets (shaders, models, particles, fonts, etc.) need Wallpaper Engine installed locally through Steam: assets are not bundled, and the renderer automatically finds them in native, Flatpak or Snap Steam libraries (including extra libraries in libraryfolders.vdf) or via WE_ASSETS_DIR. Those assets remain their rights holders' property and are not MIT-licensed. The optional workshop downloader uses your own Steam account to fetch items you have access to; it does not change subscriptions or account state. You are responsible for complying with Valve's Steam Subscriber Agreement and Wallpaper Engine's terms."
+          "text": "No for playback. Wallpaper Hub reads scene.pkg projects directly and ships MIT-NC compatibility assets (shaders, utility descriptors and built-in textures rebuilt/restyled from reference samples) for resources referenced by scenes. The renderer uses only resources inside scene.pkg and these built-in assets: raw Wallpaper Engine asset files are not bundled, and external Steam / Wallpaper Engine asset directories are never scanned or read. The optional workshop downloader uses your own Steam account to fetch items you have access to; it does not change subscriptions or account state. You are responsible for complying with Valve's Steam Subscriber Agreement and Wallpaper Engine's terms."
         }
       },
       {
@@ -102,7 +102,7 @@
         "name": "Is Wallpaper Hub affiliated with Valve or Wallpaper Engine?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "No. It is an independent open-source project. Wallpaper Engine is a trademark of its respective owner; no wallpapers, game assets or Wallpaper Engine built-in assets are bundled — scenes that reference engine assets read them from the user's own Steam installation, where they remain their rights holders' property."
+          "text": "No. It is an independent source-available project. Wallpaper Engine is a trademark of its respective owner; raw Wallpaper Engine built-in asset files are not bundled or read — scenes that reference engine resources use the built-in compatibility assets (textures are reference-guided restyled reconstructions)."
         }
       },
       {
@@ -150,7 +150,7 @@
           </p>
           <div class="actions">
             <a class="btn primary" href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">
-              Download v1.1.14 <span aria-hidden="true">→</span>
+              Download v1.1.15 <span aria-hidden="true">→</span>
             </a>
             <a class="btn ghost" href="https://github.com/Sunrise-Valley/wallpaper-hub">
               View source
@@ -165,10 +165,10 @@
             <span><strong>GNOME is not supported.</strong> Mutter cannot display the wallpaper layer — use KDE Plasma, wlroots or COSMIC. <a href="#compatibility">Compatibility</a></span>
           </p>
           <p class="compat-warning">
-            <span><strong>Wallpaper Engine assets are not bundled.</strong> Scenes using engine built-in shaders/models require Wallpaper Engine installed via Steam; native, Flatpak and Snap Steam libraries are auto-detected. <a href="#faq">Details</a></span>
+            <span><strong>Wallpaper Engine assets are not bundled or read.</strong> Scenes that reference engine shaders/models use the built-in compatibility assets — no Wallpaper Engine installation is needed. <a href="#faq">Details</a></span>
           </p>
           <p class="meta">
-            MIT licensed · Debian 13, Kubuntu 24.04 and COSMIC packages ·
+            MIT-NC licensed · Debian 13, Kubuntu 24.04 and COSMIC packages ·
             <a href="#compatibility">Desktop support</a>
           </p>
           <div class="pills" aria-label="Highlights">
@@ -288,7 +288,7 @@
             <path d="M12 9v5"/>
             <path d="M12 17h.01"/>
           </svg>
-          <span><strong>Before you download:</strong> this is a Wayland wallpaper layer. GNOME/Mutter cannot display it; KDE Plasma, wlroots and COSMIC can. Scenes that reference Wallpaper Engine built-in shaders/models require Wallpaper Engine installed via Steam — official assets are not bundled. See <a href="#compatibility">compatibility</a>.</span>
+          <span><strong>Before you download:</strong> this is a Wayland wallpaper layer. GNOME/Mutter cannot display it; KDE Plasma, wlroots and COSMIC can. Raw Wallpaper Engine built-in asset files are not bundled or read at runtime; scenes that reference them use built-in compatibility assets. See <a href="#compatibility">compatibility</a>.</span>
         </p>
 
         <div class="install-grid">
@@ -305,12 +305,12 @@
                 <tbody>
                                     <tr>
                     <td>Debian 13 / Ubuntu 24.04+ / Debian forky+<br><span class="muted">apt family</span></td>
-                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.14/wallpaper-hub_1.1.14_amd64.deb"><code>wallpaper-hub_1.1.14_amd64.deb</code></a></td>
+                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.15/wallpaper-hub_1.1.15_amd64.deb"><code>wallpaper-hub_1.1.15_amd64.deb</code></a></td>
                     <td>glibc ≥ 2.39 · bundled FFmpeg · libva/libdrm</td>
                   </tr>
                   <tr>
                     <td>Fedora 40+ / RHEL 10+ / openSUSE<br><span class="muted">RPM family</span></td>
-                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.14/wallpaper-hub-1.1.14-1.x86_64.rpm"><code>wallpaper-hub-1.1.14-1.x86_64.rpm</code></a></td>
+                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.15/wallpaper-hub-1.1.15-1.x86_64.rpm"><code>wallpaper-hub-1.1.15-1.x86_64.rpm</code></a></td>
                     <td>glibc ≥ 2.39 · bundled FFmpeg · libva/libdrm</td>
                   </tr>
                 </tbody>
@@ -329,8 +329,8 @@
               <li>Install it with <code>apt</code> (or your package manager).</li>
               <li>Enable the user service; it starts the kernel when the hub launches.</li>
             </ol>
-<pre><code>sudo apt install ./wallpaper-hub_1.1.14_amd64.deb
-# RPM family: sudo dnf install ./wallpaper-hub-1.1.14-1.x86_64.rpm
+<pre><code>sudo apt install ./wallpaper-hub_1.1.15_amd64.deb
+# RPM family: sudo dnf install ./wallpaper-hub-1.1.15-1.x86_64.rpm
 
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service</code></pre>
@@ -396,7 +396,7 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
         <div class="faq">
           <details>
             <summary>Do I need Wallpaper Engine or Steam installed?</summary>
-            <p>Partly. Wallpaper Hub reads <code>scene.pkg</code> projects directly, and scenes that pack their shaders/models inside <code>scene.pkg</code> play without Wallpaper Engine. Scenes that reference Wallpaper Engine's official built-in assets (shaders, models, particles, fonts, etc.) need Wallpaper Engine installed locally through Steam: assets are not bundled, and the renderer automatically finds them in native, Flatpak or Snap Steam libraries (including extra libraries in <code>libraryfolders.vdf</code>) or via <code>WE_ASSETS_DIR</code>. Those assets remain their rights holders' property and are not MIT-licensed. The optional workshop downloader uses your own Steam account to fetch items you have access to; it does not change subscriptions or account state. You are responsible for complying with Valve's Steam Subscriber Agreement and Wallpaper Engine's terms.</p>
+            <p>No for playback. Wallpaper Hub reads <code>scene.pkg</code> projects directly and ships MIT-NC compatibility assets (shaders, utility descriptors and built-in textures rebuilt/restyled from reference samples) for resources referenced by scenes. The renderer uses only resources inside <code>scene.pkg</code> and these built-in assets: raw Wallpaper Engine asset files are not bundled, and external Steam / Wallpaper Engine asset directories are never scanned or read. The optional workshop downloader uses your own Steam account to fetch items you have access to; it does not change subscriptions or account state. You are responsible for complying with Valve's Steam Subscriber Agreement and Wallpaper Engine's terms.</p>
           </details>
           <details>
             <summary>Which wallpaper types are supported?</summary>
@@ -416,7 +416,7 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
           </details>
           <details>
             <summary>Is Wallpaper Hub affiliated with Valve or Wallpaper Engine?</summary>
-            <p>No. It is an independent open-source project. Wallpaper Engine is a trademark of its respective owner; no wallpapers, game assets or Wallpaper Engine built-in assets are bundled — scenes that reference engine assets read them from the user's own Steam installation, where they remain their rights holders' property.</p>
+            <p>No. It is an independent source-available project. Wallpaper Engine is a trademark of its respective owner; raw Wallpaper Engine built-in asset files are not bundled or read — scenes that reference engine resources use the built-in compatibility assets (textures are reference-guided restyled reconstructions).</p>
           </details>
           <details>
             <summary>How is it different from linux-wallpaperengine?</summary>
@@ -430,9 +430,9 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
       <div class="wrap">
         <p class="eyebrow" style="justify-content:center">Ready when you are</p>
         <h2>Put your Wallpaper Engine library on your Linux desktop.</h2>
-        <p>Download a package or build from source. The renderer is MIT licensed and the scene format work is documented in the repository.</p>
+        <p>Download a package or build from source. The renderer is MIT-NC licensed and the scene format work is documented in the repository.</p>
         <div class="actions">
-          <a class="btn primary" href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">Download v1.1.14 <span aria-hidden="true">→</span></a>
+          <a class="btn primary" href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">Download v1.1.15 <span aria-hidden="true">→</span></a>
           <a class="btn ghost" href="https://github.com/Sunrise-Valley/wallpaper-hub">Star on GitHub</a>
         </div>
         <p class="cta-note">KDE Plasma · wlroots · COSMIC — GNOME is not supported for the wallpaper layer.</p>
@@ -452,18 +452,17 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
           <a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases">Releases</a>
           <a href="https://github.com/Sunrise-Valley/wallpaper-hub/issues">Issues</a>
           <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/docs/README.md">Docs</a>
-          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/LICENSE">MIT License</a>
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/LICENSE">MIT-NC License</a>
         </nav>
       </div>
       <p class="legal">
-        Wallpaper Hub is an independent open-source project. It is not affiliated with
+        Wallpaper Hub is an independent source-available project. It is not affiliated with
         Valve Corporation or Wallpaper Engine. Wallpaper Engine is a trademark of its
         respective owner. No wallpapers, game assets or Wallpaper Engine built-in assets
-        are bundled; scenes that reference engine assets read them from the user's own
-        Steam installation, and those assets remain their rights holders' property.
-        Optional workshop downloads use your own Steam account and are subject
-        to Valve's Steam Subscriber Agreement and Wallpaper Engine's terms; use only
-        content you have the right to use. See the
+        are bundled or read; scenes that reference engine resources use the built-in
+        built-in compatibility assets. Optional workshop downloads use your own Steam
+        account and are subject to Valve's Steam Subscriber Agreement and Wallpaper
+        Engine's terms; use only content you have the right to use. See the
         <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/THIRD_PARTY_NOTICES.md">third-party notices</a>
         for the dependency and artwork license inventory.
       </p>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! 桌面版 Wallpaper Engine 式外壳：顶部来源标签 + 左侧内容/右侧详情 + 底部操作条。
 //!

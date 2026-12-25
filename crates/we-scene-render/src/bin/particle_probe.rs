@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! **粒子算子测量探针**（离线、无 GL）：把一份真实的 WE 粒子预设喂进生产模拟器
 //! `particles::ParticleSystem`，跑 N 帧，打出"单粒子/整层"的可测数字

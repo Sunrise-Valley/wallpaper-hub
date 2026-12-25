@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! **场景属性脚本 + WE 音频引擎 API**（`engine.registerAudioBuffers`）。
 //!

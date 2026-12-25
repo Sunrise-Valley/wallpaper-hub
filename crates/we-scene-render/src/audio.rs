@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! **真实音频频谱 → 粒子音频响应**（16 段能量）。
 //!

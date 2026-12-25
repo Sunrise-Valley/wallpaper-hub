@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! 相机视差：`general.cameraparallax*` + 对象 `parallaxDepth`。
 //! 本模块是这一条的**唯一落地点**（以前 `parallax_disp` 只是个没接线的桩）。

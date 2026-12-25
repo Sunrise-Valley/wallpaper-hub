@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! 读取「工坊/本地壁纸目录」里的文件时的统一上限。
 //!

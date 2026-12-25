@@ -1,4 +1,4 @@
-// Clean-room fallback particle vertex shader (MIT).
+// Clean-room fallback particle vertex shader (MIT-NC).
 #include "common_particles.h"
 
 attribute vec3 a_Position;

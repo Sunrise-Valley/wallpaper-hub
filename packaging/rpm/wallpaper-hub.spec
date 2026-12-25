@@ -5,7 +5,7 @@ Name:           wallpaper-hub
 Version:        %{_version}
 Release:        1
 Summary:        Native Wallpaper Engine scene wallpaper engine for Wayland
-License:        MIT AND LGPL-2.1-or-later
+License:        LicenseRef-MIT-NC AND LGPL-2.1-or-later
 URL:            https://github.com/Sunrise-Valley/wallpaper-hub
 Source0:        wallpaper-hub-%{_version}-files.tar.gz
 BuildArch:      x86_64
@@ -27,9 +27,11 @@ it parses scene.pkg, renders the scene with its own EGL/GLES renderer and puts
 it on the wlr-layer-shell background layer, one surface per output. No Wine,
 Electron, WebView or CEF.
 
-Official Wallpaper Engine built-in assets are not bundled; scenes referencing
-engine shaders/models require a local Steam installation of Wallpaper Engine or
-WE_ASSETS_DIR.
+Wallpaper Engine program files and original built-in asset dumps are not bundled
+or read. The package ships MIT-NC compatibility assets under
+/usr/share/wallpaper-hub/assets-fallback (textures are reference-guided restyled
+reconstructions; raw reference files are not bundled) so scenes render out of the
+box; resources inside scene.pkg take precedence.
 
 A private FFmpeg 8.0.1 runtime (LGPL-2.1-or-later) is bundled under
 /usr/lib/wallpaper-hub (shared libraries plus ffmpeg/ffprobe); system ffmpeg/libav

@@ -1,4 +1,4 @@
-// Clean-room fallback vertex shader for Wallpaper Hub (MIT).
+// Clean-room fallback vertex shader for Wallpaper Hub (MIT-NC).
 // API-compatible subset of the Wallpaper Engine generic image shaders.
 uniform mat4 g_ModelViewProjectionMatrix;
 uniform vec4 g_Texture0Rotation;

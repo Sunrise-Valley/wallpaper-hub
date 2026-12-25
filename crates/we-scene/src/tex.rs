@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //! `.tex` 贴图容器。
 //! 两种载荷都要吃：
 //!

@@ -73,13 +73,10 @@ live wallpaper feature as unsupported.
   refreshes KService with `kbuildsycoca6`/`kbuildsycoca5` when available, so no manual
   configuration or relogin is needed. KWin denies restricted interfaces to sandboxed
   clients, so KDE occlusion sleep is not available inside a sandbox.
-- Wallpaper Engine official built-in assets are not bundled. Original MIT-licensed
-  compatibility fallback assets (shaders, utility descriptors and procedural textures)
-  are included so scenes still render without Wallpaper Engine; official assets, when
-  installed through Steam, take precedence for maximum fidelity. The renderer auto-detects native Steam (`~/.steam/steam`,
-  `~/.local/share/Steam`, `~/Steam`), Flatpak/Snap Steam roots, and additional
-  libraries from `libraryfolders.vdf`; `WE_ASSETS_DIR` can point to an `assets/`
-  directory explicitly.
+- Wallpaper Engine official built-in assets are not bundled and are not read from
+  external Steam installations. Original MIT-NC-licensed compatibility assets
+  (shaders, utility descriptors and procedural textures) are included so scenes
+  still render without Wallpaper Engine; resources inside `scene.pkg` take precedence.
 - Multi-output occlusion sleep matches each window to its output: wlroots reports the
   outputs a toplevel occupies, KDE matches the window's absolute geometry against
   output logical rectangles, and COSMIC uses the geometry event's output. KWin's

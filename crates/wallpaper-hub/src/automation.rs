@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //!
 //! 自动化：播放列表、配置档、情景模式（Smart Scenes）。
 //!

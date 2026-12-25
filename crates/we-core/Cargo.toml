@@ -2,7 +2,7 @@
 name = "we-core"
 version = "0.2.0"
 edition = "2021"
-license = "MIT"
-description = "Shared XDG paths, library roots, Steam discovery and Wallpaper Engine asset lookup"
+license = "LicenseRef-MIT-NC"
+description = "Shared XDG paths, library roots and Steam Workshop library discovery"
 
 [dependencies]

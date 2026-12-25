@@ -1,4 +1,4 @@
-// Clean-room fallback blur helpers (MIT). Normalized separable Gaussian taps.
+// Clean-room fallback blur helpers (MIT-NC). Normalized separable Gaussian taps.
 #ifndef WBH_COMMON_BLUR_H
 #define WBH_COMMON_BLUR_H
 #include "common.h"

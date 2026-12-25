@@ -92,7 +92,7 @@ Body: why it was wrong, and how you verified it. One logical change per commit.
 
 ## License
 
-By contributing you agree that your contribution is licensed under the MIT license
-(see [`LICENSE`](LICENSE)), and that you have the right to submit it — in particular, that
-it contains no code or assets copied from Wallpaper Engine or from a project whose license
-is incompatible with MIT.
+By contributing you agree that your contribution is licensed under the MIT-NC
+(MIT Non-Commercial) license (see [`LICENSE`](LICENSE)), and that you have the right to
+submit it — in particular, that it contains no code or assets copied from Wallpaper
+Engine or from a project whose license is incompatible with MIT-NC.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! 自研内核（`we-native`）的控制面客户端。
 //!
@@ -67,9 +67,8 @@ pub fn cmd_resume() -> String {
 
 /// 请内核退出。
 ///
-/// 现在（waywallen 移除后）没有任何界面路径调用它 —— 内核由 systemd 服务托管、用
-/// `systemctl --user restart` 重启。保留它是因为控制面协议里仍有 `quit`，将来要用不必重写。
-#[allow(dead_code)]
+/// UI 退出时由 `kernel::shutdown` 在 systemd 服务之外作为兜底发送，收掉手动启动或
+/// 旧 socket 上的内核进程。
 pub fn cmd_quit() -> String {
     r#"{"cmd":"quit"}"#.to_string()
 }

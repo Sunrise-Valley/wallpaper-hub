@@ -1,8 +1,8 @@
 [package]
 name = "wallpaper-hub"
-version = "1.1.14"
+version = "1.1.15"
 edition = "2024"
-license = "MIT"
+license = "LicenseRef-MIT-NC"
 description = "COSMIC desktop front-end for the native Wallpaper Engine scene kernel"
 repository = "https://github.com/Sunrise-Valley/wallpaper-hub"
 homepage = "https://sunrise-valley.github.io/wallpaper-hub/"

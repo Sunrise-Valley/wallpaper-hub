@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //! 视频壁纸的 **0 拷贝** 路：进程内 VAAPI 解码（`c/av_decode.c`）→ dmabuf →
 //! `EGL_EXT_image_dma_buf_import` 当贴图 → 画进 `wl_egl_window`（`eglSwapBuffers`）。
 //! 对比老路（ffmpeg 子进程 + `hwdownload` → 管道 → CPU 写 shm）：

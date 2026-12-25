@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 
 mod app;
 mod automation;
@@ -84,9 +84,10 @@ fn main() -> cosmic::iced::Result {
                     "wallpaper-hub {} — COSMIC front-end for the native Wallpaper Engine kernel\n\n\
                      Usage: wallpaper-hub [--page <name>] [--apply-first] [--win-w N] [--win-h N] [--mini]\n\n\
                      The UI talks to the kernel over $XDG_RUNTIME_DIR/wallpaper-hub/kernel.sock;\n\
-                     it connects to the independent kernel service (starting it if needed).\n\
-                     Closing the window keeps the app in the tray; quitting from the tray\n\
-                     exits the UI while the kernel service keeps running.",
+                     it starts the kernel service if needed and keeps it bound to the UI\n\
+                     background. Closing the window keeps the app in the tray and the\n\
+                     wallpaper running; quitting from the tray exits the UI and stops the\n\
+                     kernel service.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -182,8 +183,8 @@ fn main() -> cosmic::iced::Result {
     // 事件循环**返回**是"静默退出"的唯一看不见的出口：run 正常返回 ⇒ 进程退出码 0、
     // 没有任何 panic/error（journal 里只剩 systemd 的 Consumed 行）。这里把它钉出来。
     //
-    // 退出闸门：内核服务由 systemd/宿主独立托管，纯客户端退出不会停止它；
-    // `kernel::shutdown` 只记一次退出日志（幂等），保证 `run` 返回时也留下痕迹。
+    // 退出闸门：内核服务绑定 UI 后台，`run` 返回时也要停止内核（幂等）；
+    // `kernel::shutdown` 负责停止 systemd 服务或控制面之外的手动内核进程。
     kernel::shutdown();
     tray::shutdown();
     single::cleanup();

@@ -40,10 +40,10 @@
     "description": "Linux Wayland 上原生渲染 Wallpaper Engine 场景壁纸的 Rust 渲染器。",
     "url": "https://sunrise-valley.github.io/wallpaper-hub/zh/",
     "downloadUrl": "https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest",
-    "softwareVersion": "1.1.14",
+    "softwareVersion": "1.1.15",
     "applicationCategory": "DesktopEnhancementApplication",
     "operatingSystem": "Linux",
-    "license": "https://opensource.org/licenses/MIT",
+    "license": "https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/LICENSE",
     "screenshot": "https://sunrise-valley.github.io/wallpaper-hub/assets/hub-ui.png",
     "offers": {
       "@type": "Offer",
@@ -71,7 +71,7 @@
         "name": "需要安装 Wallpaper Engine 或 Steam 吗？",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "部分需要。Wallpaper Hub 直接读取 scene.pkg 工程；把 shader/model 都打包进 scene.pkg 的场景无需 Wallpaper Engine 即可播放。引用 Wallpaper Engine 官方内置资产（shader、model、粒子、字体等）的场景需要本机已通过 Steam 安装 Wallpaper Engine：应用不内置这些资产，渲染器会自动扫描原生、Flatpak、Snap 的 Steam 库（含 libraryfolders.vdf 中的额外库），也可用 WE_ASSETS_DIR 指定（这些资产版权归原权利人，不适用 MIT 许可）。可选的工坊下载使用你自己的 Steam 账号获取你有权访问的内容，不修改订阅或账号状态。请遵守 Valve 的 Steam 订阅协议和 Wallpaper Engine 的条款。"
+          "text": "播放场景无需安装。Wallpaper Hub 直接读取 scene.pkg 工程，并内置 MIT-NC 兼容资产（shader、工具层描述及按参考样本重绘/程序化的贴图），用于场景引用的引擎资源。渲染器只使用 scene.pkg 自带资源与这些内置资产：不携带 Wallpaper Engine 原始资产文件，也不会扫描或读取外部 Steam / Wallpaper Engine assets 目录。可选的工坊下载使用你自己的 Steam 账号获取你有权访问的内容，不修改订阅或账号状态。请遵守 Valve 的 Steam 订阅协议和 Wallpaper Engine 的条款。"
         }
       },
       {
@@ -103,7 +103,7 @@
         "name": "和 Valve 或 Wallpaper Engine 有关系吗？",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "没有。这是独立的开源项目。Wallpaper Engine 是其各自所有者的商标；本站和仓库不打包任何壁纸、游戏资产或 Wallpaper Engine 官方内置资产，引用内置资产的场景从用户自己的 Steam 安装目录读取，版权归原权利人所有。"
+          "text": "没有。这是独立的源码公开项目。Wallpaper Engine 是其各自所有者的商标；本站和仓库不打包也不读取 Wallpaper Engine 原始资产文件，引用引擎资源的场景使用内置兼容资产（贴图按参考样本转换并轻微重绘）。"
         }
       },
       {
@@ -151,7 +151,7 @@
           </p>
           <div class="actions">
             <a class="btn primary" href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">
-              下载 v1.1.14 <span aria-hidden="true">→</span>
+              下载 v1.1.15 <span aria-hidden="true">→</span>
             </a>
             <a class="btn ghost" href="https://github.com/Sunrise-Valley/wallpaper-hub">
               查看源码
@@ -166,10 +166,10 @@
             <span><strong>GNOME 不支持。</strong>Mutter 无法显示壁纸层，请使用 KDE Plasma、wlroots 或 COSMIC。<a href="#compatibility">查看兼容性</a></span>
           </p>
           <p class="compat-warning">
-            <span><strong>不内置 Wallpaper Engine 官方资产。</strong>引用引擎内置 shader/model 的场景需要本机通过 Steam 安装 Wallpaper Engine；自动检测原生、Flatpak 与 Snap 的 Steam 库。<a href="#faq">详情</a></span>
+            <span><strong>不内置也不读取 Wallpaper Engine 官方资产。</strong>引用引擎内置 shader/model 的场景使用内置兼容资产，无需安装 Wallpaper Engine。<a href="#faq">详情</a></span>
           </p>
           <p class="meta">
-            MIT 许可 · Debian 13、Kubuntu 24.04 与 COSMIC 安装包 ·
+            MIT-NC 许可 · Debian 13、Kubuntu 24.04 与 COSMIC 安装包 ·
             <a href="#compatibility">桌面兼容性</a>
           </p>
           <div class="pills" aria-label="特性">
@@ -289,7 +289,7 @@
             <path d="M12 9v5"/>
             <path d="M12 17h.01"/>
           </svg>
-          <span><strong>下载前请注意：</strong>壁纸层依赖 Wayland layer-shell，GNOME/Mutter 无法显示；KDE Plasma、wlroots 和 COSMIC 可以。引用 Wallpaper Engine 内置 shader/model 的场景需要本机通过 Steam 安装 Wallpaper Engine——官方资产不随应用打包。详见 <a href="#compatibility">兼容性</a>。</span>
+          <span><strong>下载前请注意：</strong>壁纸层依赖 Wayland layer-shell，GNOME/Mutter 无法显示；KDE Plasma、wlroots 和 COSMIC 可以。Wallpaper Engine 原始内置资产不随应用携带也不读取；引用其 shader/model 的场景使用内置兼容资产（贴图按参考样本重绘）。详见 <a href="#compatibility">兼容性</a>。</span>
         </p>
 
         <div class="install-grid">
@@ -306,12 +306,12 @@
                 <tbody>
                                     <tr>
                     <td>Debian 13 / Ubuntu 24.04+ / Debian forky+<br><span class="muted">apt 系</span></td>
-                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.14/wallpaper-hub_1.1.14_amd64.deb"><code>wallpaper-hub_1.1.14_amd64.deb</code></a></td>
+                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.15/wallpaper-hub_1.1.15_amd64.deb"><code>wallpaper-hub_1.1.15_amd64.deb</code></a></td>
                     <td>glibc ≥ 2.39 · 内置 FFmpeg · libva/libdrm</td>
                   </tr>
                   <tr>
                     <td>Fedora 40+ / RHEL 10+ / openSUSE<br><span class="muted">RPM 系</span></td>
-                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.14/wallpaper-hub-1.1.14-1.x86_64.rpm"><code>wallpaper-hub-1.1.14-1.x86_64.rpm</code></a></td>
+                    <td><a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/download/v1.1.15/wallpaper-hub-1.1.15-1.x86_64.rpm"><code>wallpaper-hub-1.1.15-1.x86_64.rpm</code></a></td>
                     <td>glibc ≥ 2.39 · 内置 FFmpeg · libva/libdrm</td>
                   </tr>
                 </tbody>
@@ -330,8 +330,8 @@
               <li>用 <code>apt</code> 或你的包管理器安装。</li>
               <li>启用用户服务；Hub 启动时会拉起内核。</li>
             </ol>
-<pre><code>sudo apt install ./wallpaper-hub_1.1.14_amd64.deb
-# RPM 系：sudo dnf install ./wallpaper-hub-1.1.14-1.x86_64.rpm
+<pre><code>sudo apt install ./wallpaper-hub_1.1.15_amd64.deb
+# RPM 系：sudo dnf install ./wallpaper-hub-1.1.15-1.x86_64.rpm
 
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-hub.service</code></pre>
@@ -394,7 +394,7 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
         <div class="faq">
           <details>
             <summary>需要安装 Wallpaper Engine 或 Steam 吗？</summary>
-            <p>部分需要。Wallpaper Hub 直接读取 <code>scene.pkg</code> 工程；把 shader/model 都打包进 <code>scene.pkg</code> 的场景无需 Wallpaper Engine 即可播放。引用 Wallpaper Engine 官方内置资产（shader、model、粒子、字体等）的场景需要本机已通过 Steam 安装 Wallpaper Engine：应用不内置这些资产，渲染器会自动扫描原生、Flatpak、Snap 的 Steam 库（含 <code>libraryfolders.vdf</code> 中的额外库），也可用 <code>WE_ASSETS_DIR</code> 指定（这些资产版权归原权利人，不适用 MIT 许可）。可选的工坊下载使用你自己的 Steam 账号获取你有权访问的内容，不修改订阅或账号状态。请遵守 Valve 的 Steam 订阅协议和 Wallpaper Engine 的条款。</p>
+            <p>播放场景无需安装。Wallpaper Hub 直接读取 <code>scene.pkg</code> 工程，并内置 MIT-NC 兼容资产（shader、工具层描述及按参考样本重绘/程序化的贴图），用于场景引用的引擎资源。渲染器只使用 <code>scene.pkg</code> 自带资源与这些内置资产：不携带 Wallpaper Engine 原始资产文件，也不会扫描或读取外部 Steam / Wallpaper Engine assets 目录。可选的工坊下载使用你自己的 Steam 账号获取你有权访问的内容，不修改订阅或账号状态。请遵守 Valve 的 Steam 订阅协议和 Wallpaper Engine 的条款。</p>
           </details>
           <details>
             <summary>支持哪些壁纸类型？</summary>
@@ -414,7 +414,7 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
           </details>
           <details>
             <summary>和 Valve 或 Wallpaper Engine 有关系吗？</summary>
-            <p>没有。这是独立的开源项目。Wallpaper Engine 是其各自所有者的商标；本站和仓库不打包任何壁纸、游戏资产或 Wallpaper Engine 官方内置资产，引用内置资产的场景从用户自己的 Steam 安装目录读取，版权归原权利人所有。</p>
+            <p>没有。这是独立的源码公开项目。Wallpaper Engine 是其各自所有者的商标；本站和仓库不打包也不读取 Wallpaper Engine 原始资产文件，引用引擎资源的场景使用内置兼容资产（贴图按参考样本转换并轻微重绘）。</p>
           </details>
           <details>
             <summary>和 linux-wallpaperengine 有什么区别？</summary>
@@ -428,9 +428,9 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
       <div class="wrap">
         <p class="eyebrow" style="justify-content:center">随时可以开始</p>
         <h2>把你的 Wallpaper Engine 壁纸库搬到 Linux 桌面。</h2>
-        <p>下载安装包，或从源码构建。渲染器采用 MIT 许可，场景格式的技术记录都在仓库里。</p>
+        <p>下载安装包，或从源码构建。渲染器采用 MIT-NC 许可，场景格式的技术记录都在仓库里。</p>
         <div class="actions">
-          <a class="btn primary" href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">下载 v1.1.14 <span aria-hidden="true">→</span></a>
+          <a class="btn primary" href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest">下载 v1.1.15 <span aria-hidden="true">→</span></a>
           <a class="btn ghost" href="https://github.com/Sunrise-Valley/wallpaper-hub">在 GitHub 上加星</a>
         </div>
         <p class="cta-note">KDE Plasma · wlroots · COSMIC——GNOME 不支持壁纸层。</p>
@@ -450,14 +450,14 @@ systemctl --user enable --now wallpaper-hub.service</code></pre>
           <a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases">Releases</a>
           <a href="https://github.com/Sunrise-Valley/wallpaper-hub/issues">Issues</a>
           <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/docs/README.md">文档</a>
-          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/LICENSE">MIT 许可</a>
+          <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/LICENSE">MIT-NC 许可</a>
         </nav>
       </div>
       <p class="legal">
-        Wallpaper Hub 是独立的开源项目，与 Valve Corporation 或 Wallpaper Engine
+        Wallpaper Hub 是独立的源码公开项目，与 Valve Corporation 或 Wallpaper Engine
         没有关联。Wallpaper Engine 是其各自所有者的商标。本站和仓库不打包任何壁纸、游戏资产或
-        Wallpaper Engine 官方内置资产；引用内置资产的场景从用户自己的 Steam 安装目录读取，
-        这些资产版权归原权利人所有。可选的工坊下载使用你自己的 Steam 账号，需遵守 Valve 的 Steam 订阅协议和
+        Wallpaper Engine 原始内置资产；引用引擎资源的场景使用内置兼容资产。
+        可选的工坊下载使用你自己的 Steam 账号，需遵守 Valve 的 Steam 订阅协议和
         Wallpaper Engine 的条款；请只使用你有权使用的内容。第三方组件与许可证见
         <a href="https://github.com/Sunrise-Valley/wallpaper-hub/blob/main/THIRD_PARTY_NOTICES.md">第三方许可清单</a>。
       </p>

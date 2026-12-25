@@ -1,9 +1,10 @@
 [Unit]
 Description=Wallpaper Hub (COSMIC front-end for the native Wallpaper Engine kernel)
 Documentation=https://github.com/Sunrise-Valley/wallpaper-hub
-# The UI is a pure client: it browses/applies wallpapers over the kernel's control
-# plane and can run without owning the kernel. The kernel service stays running
-# when the UI exits; Wants= lets a UI login still pull the kernel in by default.
+# The UI owns the kernel service lifecycle: it is the control-plane client and its
+# background/tray process keeps the kernel rendering. Closing the main window only
+# closes the window (background/tray keeps running); quitting the UI exits this
+# service and stops the kernel. Wants= pulls the kernel in with the UI.
 PartOf=graphical-session.target
 # Do NOT order this unit After=graphical-session.target: Plasma's
 # plasma-workspace.target is itself ordered Before=graphical-session.target, and
@@ -11,7 +12,7 @@ PartOf=graphical-session.target
 # ordering cycle (systemd drops the wallpaper-hub.service start job). Order
 # after each desktop's compositor readiness marker instead; ordering against a
 # unit that does not exist on the current desktop is ignored by systemd.
-After=cosmic-session.target plasma-kwin_wayland.service wallpaper-native-kernel.service
+After=cosmic-session.target plasma-kwin_wayland.service
 Wants=wallpaper-native-kernel.service
 
 [Service]

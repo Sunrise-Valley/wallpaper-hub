@@ -4,6 +4,23 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.15] - 2026-12-25
+
+### Changed — 仅使用内置兼容资产；许可证改为 MIT-NC；内核随 UI 退出停止
+
+* 内核服务生命周期重新绑定 UI 后台：关闭主窗口仍收起窗口、UI 留在托盘，内核继续渲染；托盘「退出」/ SIGTERM / 停止 `wallpaper-hub.service` 时，`kernel::shutdown` 会停止内核服务并关闭壁纸；systemd 内核 unit 增加 `PartOf=wallpaper-hub.service` + `After=wallpaper-hub.service`，UI 服务停止/重启时同步传播；手动启动的 `we-native` 通过控制面 `quit` 一并停止。设置页的「重启内核服务」仍独立可用。
+* 修复从桌面图标直接启动 UI 时内核启动失败：桌面启动的 UI 是独立进程而非 `wallpaper-hub.service`，内核 unit 若使用 `BindsTo=wallpaper-hub.service`，`systemctl start kernel` 会反向拉起 hub service，重复实例经单实例 socket 退出后又触发 `BindsTo` 把内核停掉；改为 `PartOf` + UI 退出钩子显式停止后，桌面启动与 service 启动两条路径都能正常显示并随 UI 退出关闭内核。
+* 移除外部 assets 查找：渲染器不再读取 `WE_ASSETS_DIR`，也不再扫描原生 / Flatpak / Snap Steam 及 `libraryfolders.vdf` 中的 Wallpaper Engine assets；资源解析顺序固定为 `scene.pkg` 自带资源 → 内置兼容资产（`/usr/share/wallpaper-hub/assets-fallback/`）。`we-core::steam` 只保留 Steam 工坊内容目录发现与 VDF 解析；缺失 shader 的错误信息同步更新。
+* 项目许可证由 MIT 改为 MIT Non-Commercial（MIT-NC，SPDX `LicenseRef-MIT-NC`），覆盖源码、内置兼容资产与原创 artwork；`LICENSE`、Cargo 清单、源文件 SPDX 头、AppStream、RPM/deb copyright、README/官网/文档同步更新。第三方组件保留各自许可（vendored protobuf 的 MIT、COSMIC 协议许可、Rust 依赖清单、私有 FFmpeg 的 LGPL-2.1-or-later 不变）；v1.1.14 及更早版本仍按 MIT 发布。
+* 更新 fallback 资产 README/生成器及 PNG 元数据为 MIT-NC；重新生成纹理仅变更 `License` 元数据，像素内容不变。
+* 补全内置兼容资产细节（不修改渲染器程序参数与默认值）：`common_composite.h` 为 `g_CompositeAlpha`/`g_CompositeOffset`/`g_CompositeColor` 补齐参数键与默认值注解，修复 `blur_combine` 的 `compositecolor` 未映射、合成颜色默认 0 导致整屏后处理发黑；`passthrough.vert` 补齐 `TRANSFORM` 分支，默认走裸裁剪坐标修复 `fullscreenlayer` 偏移/只覆盖左上角；`genericparticle.frag`/`genericropeparticle.frag` 补齐参数键、默认值与范围元数据。离线验证 2861113973（ICE）、3571777169、3299815325 三个整屏后处理场景黑块消失、整屏模糊正常，粒子渲染输出逐字节不变。
+* 内置贴图改为按参考样本对照复刻：新增 `scripts/rebuild_reference_assets.py`，将解码后的参考贴图通道布局转换为 fallback 使用的 RGBA8888 并做轻微重绘，重建 25 张粒子贴图以及 `util/perlin_256`、`util/noise` 与两张 gradient；`particle/fog/fog1`、`particle/smoke/smoke2` 恢复参考云雾/烟团形态与平滑序列帧，`particle/misc/wave` 修正为参考的 32 帧（8x4、64x64）并更新元数据；常量工具贴图与 `util/clouds_256` 保持程序化生成。旧 `scripts/gen_fallback_assets.py` 默认不再覆盖已发布贴图。
+
+### 打包与验证
+
+* 通用 `wallpaper-hub_1.1.15_amd64.deb`（glibc ≥ 2.39，私有 LGPL FFmpeg 8.0.1，sha256 `43f4597d713eb6ad8416b01a257f39a02f10e6c455498fd492f44ed4d84be912`）与 `wallpaper-hub-1.1.15-1.x86_64.rpm`（sha256 `6cee844b10c0fede7009d4e63e907ce54b8b26403b0fa534ff94baaca9b70416`）；包内 98 个 fallback 资产文件与源码一致，AppStream/desktop 校验及 `we-native`/`wallpaper-hub --version`（`PATH=/nonexistent`）通过。
+* 测试：`we-core` 18 passed（1 ignored）、`we-protocol` 7、`we-scene` 45、`we-scene-render` 347、`we-native` 127、`wallpaper-hub` 237 passed（6 ignored）。
+
 ## [1.1.14] - 2026-12-22
 
 ### Added — 开箱即用内置兼容渲染资产

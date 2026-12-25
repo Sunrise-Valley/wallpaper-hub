@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //! EGL（surfaceless）+ GLES 上下文 + FBO + 画四边形 + 回读。
 //! 实测结论（见 `../README.md`）：`eglGetDisplay(EGL_DEFAULT_DISPLAY)` + `EGL_KHR_surfaceless_context`
 //! 能拿到 **radeonsi 真 GPU** 的 ES 3.2 上下文；`eglChooseConfig` 用"无约束属性"最稳

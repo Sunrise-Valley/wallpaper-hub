@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
-"""Regenerate Wallpaper Hub's original clean-room fallback PNG textures.
+# SPDX-License-Identifier: LicenseRef-MIT-NC
+"""Legacy procedural fallback texture generator.
 
-All images are deterministic procedural artwork generated from scratch; no
-Wallpaper Engine assets are read or copied. Requires Python 3, numpy and Pillow.
-Run from anywhere: output goes to crates/we-scene-render/assets-fallback/materials.
+The shipped particle sprites, gradients and util noise/perlin are reference-guided
+reconstructions produced by `scripts/rebuild_reference_assets.py`. This script is
+kept as the deterministic procedural fallback generator; by default it exits
+without overwriting the shipped PNGs. Set WPHUB_LEGACY_PROCEDURAL_ASSETS=1 to
+force regeneration of the procedural variants. Requires Python 3, numpy, Pillow.
 """
 from pathlib import Path
-import os, json as _json
+import os, sys, json as _json
+
+if os.environ.get("WPHUB_LEGACY_PROCEDURAL_ASSETS") != "1":
+    print("Shipped assets are reference-guided; run scripts/rebuild_reference_assets.py "
+          "(or set WPHUB_LEGACY_PROCEDURAL_ASSETS=1 to run the legacy generator).")
+    sys.exit(0)
 
 import numpy as np
 from PIL import Image, PngImagePlugin
@@ -26,7 +33,7 @@ def save(rel, arr, mode=None):
     im = Image.fromarray(a, mode) if mode else Image.fromarray(a)
     info = PngImagePlugin.PngInfo()
     info.add_text("Software", "Wallpaper Hub clean-room fallback asset generator")
-    info.add_text("License", "MIT")
+    info.add_text("License", "MIT-NC")
     im.save(p, pnginfo=info)
     print(rel, im.mode, im.size, "mean", a.reshape(-1, a.shape[-1] if a.ndim == 3 else 1).mean(axis=0).round(1))
 
@@ -375,14 +382,174 @@ def puff_sheet(frames, fw, fh, cols, seed, target, fill=1.0, rgb=(255, 255, 255)
         sheet[r*fh:(r+1)*fh, c*fw:(c+1)*fw] = fr
     return sheet
 
-for rel, frames, fw, fh, cols, seed, targ, fill, rgb in [
-    ("particle/fog/fog1", 64, 128, 128, 8, 201, 0.050, 0.95, (255, 255, 255)),
-    ("particle/smoke/smoke2", 64, 128, 128, 8, 202, 0.458, 1.10, (235, 235, 235)),
-]:
-    sh = puff_sheet(frames, fw, fh, cols, seed, targ, fill=fill, rgb=rgb)
-    save(rel + ".png", sh, "RGBA")
-    save_meta(rel, clampuvs=False, nonpoweroftwo=True,
-              spritesheetsequences=[{"duration": 1, "frames": frames, "height": fh, "width": fw}])
+# Wispy looping fog spritesheet (clean-room procedural 3-D value noise).
+# The frames morph smoothly through a closed loop (no random per-frame jumps),
+# keeping a soft dark hollow and thin swirling tendrils while matching the
+# translucent additive density of the conventional fog sprite.
+def _smooth3(x):
+    return x * x * (3.0 - 2.0 * x)
+
+class _Lattice3:
+    def __init__(self, period, tperiod, seed):
+        r = np.random.default_rng(seed)
+        self.g = r.random((tperiod, period, period))
+        self.p = period; self.tp = tperiod
+    def sample(self, x, y, t):
+        p = self.p; tp = self.tp
+        fx = (x % 1.0) * p; fy = (y % 1.0) * p; ft = (t % 1.0) * tp
+        x0 = np.floor(fx).astype(int) % p; y0 = np.floor(fy).astype(int) % p
+        t0 = np.floor(ft).astype(int) % tp
+        x1 = (x0 + 1) % p; y1 = (y0 + 1) % p; t1 = (t0 + 1) % tp
+        ux = _smooth3(fx - np.floor(fx)); uy = _smooth3(fy - np.floor(fy))
+        ut = _smooth3(ft - np.floor(ft))
+        g = self.g
+        c00 = g[t0, y0, x0] * (1 - ux) + g[t0, y0, x1] * ux
+        c01 = g[t0, y1, x0] * (1 - ux) + g[t0, y1, x1] * ux
+        c10 = g[t1, y0, x0] * (1 - ux) + g[t1, y0, x1] * ux
+        c11 = g[t1, y1, x0] * (1 - ux) + g[t1, y1, x1] * ux
+        return (c00 * (1 - uy) + c01 * uy) * (1 - ut) + (c10 * (1 - uy) + c11 * uy) * ut
+
+def _fbm3(seed, base_scale, octaves, gain, tperiod=2):
+    ns = []; amp = 1.0; tot = 0.0
+    for o in range(octaves):
+        ns.append((_Lattice3(3 * (2 ** o), tperiod, seed + o * 103), base_scale, amp))
+        tot += amp; amp *= gain
+    def sample(x, y, t):
+        out = np.zeros_like(x)
+        for n, s, a in ns:
+            out += a * n.sample(x * s, y * s, t)
+        return out / tot
+    return sample
+
+def _field_stats(fn):
+    xs = np.linspace(-0.5, 0.5, 40); yy, xx = np.meshgrid(xs, xs)
+    vals = np.concatenate([fn(xx, yy, t).ravel() for t in (0.0, 0.27, 0.55, 0.83)])
+    return float(vals.mean()), max(float(vals.std()), 1e-6)
+
+def make_wisp_fog_sheet(frames=64, fw=128, fh=128, cols=8):
+    base = _fbm3(941, 0.95, 4, 0.55)
+    detail = _fbm3(942, 1.20, 3, 0.52)
+    warp1 = _fbm3(943, 0.65, 3, 0.55)
+    warp2 = _fbm3(944, 0.65, 3, 0.55)
+    low = _fbm3(945, 0.55, 2, 0.50)
+    fine = _fbm3(946, 1.80, 3, 0.52)
+    fields = [base, detail, warp1, warp2, low, fine]
+    sts = [_field_stats(f) for f in fields]
+    def z(f, st, x, y, t):
+        return (f(x, y, t) - st[0]) / st[1]
+    yy, xx = np.mgrid[0:fh, 0:fw].astype(float)
+    u0 = (xx + 0.5) / fw - 0.5; v0 = (yy + 0.5) / fh - 0.5
+    def raw_frame(t):
+        ph = 2 * np.pi * t
+        u = u0 - 0.02 * np.sin(ph)
+        v = v0 - 0.012 * np.cos(ph + 0.5)
+        r = np.sqrt(u * u + v * v) * 2.0
+        theta = np.arctan2(v, u)
+        rw = r + 0.03 * np.sin(theta * 2.0 + 0.2 * np.sin(ph)) \
+               + 0.021 * np.sin(theta * 3.0 - 0.6 * np.sin(ph))
+        th = theta + 0.55 * (1.0 - np.clip(r, 0, 1.2)) + 0.03 * np.sin(ph)
+        x = 0.5 * rw * np.cos(th); y = 0.5 * rw * np.sin(th)
+        w1 = z(warp1, sts[2], x + 0.13, y + 0.57, t)
+        w2 = z(warp2, sts[3], x + 0.71, y + 0.19, t)
+        wx = x + 0.085 * w1; wy = y + 0.085 * w2
+        b = z(base, sts[0], wx, wy, t)
+        det = z(detail, sts[1], wx * 1.02 + 0.03 * w1, wy * 1.02 + 0.03 * w2, t)
+        lo = z(low, sts[4], x, y, t)
+        fn = z(fine, sts[5], wx * 1.1 + 0.07 * w1, wy * 1.1 + 0.07 * w2, t)
+        ring = np.exp(-((r - 0.44) / 0.23) ** 2)
+        dens = b * 0.40 + det * 0.40 + fn * 0.25 + 1.05 * ring
+        a = np.clip((dens + 0.45) / 2.35, 0, 1)
+        a = _smooth3(a)
+        ridges = (1.0 - np.abs(np.tanh(det))) ** 1.8
+        ridges2 = (1.0 - np.abs(np.tanh(fn * 1.2))) ** 1.8
+        wisp = ridges * (0.45 + 0.65 * ridges2)
+        a = a * (0.20 + 1.20 * wisp)
+        outer_edge = 0.78 + 0.10 * lo + 0.04 * np.clip(b, -1, 1)
+        outer = 1.0 - _smooth3(np.clip((r - outer_edge + 0.08) / 0.30, 0, 1))
+        hole_r = 0.10 + 0.07 * lo + 0.03 * w1
+        hole = 0.10 + 0.90 * _smooth3(np.clip((r - hole_r) / 0.26, 0, 1))
+        return np.maximum(a, 0.0) * hole * outer
+    raw = np.stack([raw_frame(i / frames) for i in range(frames)])
+    gmax = max(float(raw.max()), 1e-6)
+    alphas = []
+    for i in range(frames):
+        t = i / frames
+        b = np.clip(raw[i] / gmax, 0, 1) ** 1.5
+        target = 0.0509 - 0.0093 * np.cos(2 * np.pi * t)
+        lo_s, hi_s = 0.0, 4.0 / max(float(b.mean()), 1e-6)
+        for _ in range(50):
+            mid = (lo_s + hi_s) * 0.5
+            if np.clip(b * mid, 0, 1).mean() < target:
+                lo_s = mid
+            else:
+                hi_s = mid
+        alphas.append(np.clip(b * (lo_s + hi_s) * 0.5, 0, 1))
+    rows = (frames + cols - 1) // cols
+    sheet = np.zeros((rows * fh, cols * fw, 4), dtype=float)
+    for i, al in enumerate(alphas):
+        r, c = divmod(i, cols)
+        sheet[r * fh:(r + 1) * fh, c * fw:(c + 1) * fw, :3] = 255.0
+        sheet[r * fh:(r + 1) * fh, c * fw:(c + 1) * fw, 3] = al * 255.0
+    return sheet
+
+sh = make_wisp_fog_sheet(64, 128, 128, 8)
+save("particle/fog/fog1.png", sh, "RGBA")
+save_meta("particle/fog/fog1", clampuvs=False, nonpoweroftwo=True,
+          spritesheetsequences=[{"duration": 1, "frames": 64, "height": 128, "width": 128}])
+
+# Smooth looping smoke cloud spritesheet: dense fractal silhouette with soft
+# edges, drifting gently instead of swapping to a new random field per frame.
+def make_smooth_smoke_sheet(frames=64, fw=128, fh=128, cols=8):
+    shape = _fbm3(961, 0.85, 4, 0.55, tperiod=1)
+    detail = _fbm3(962, 1.35, 3, 0.52, tperiod=1)
+    warp = _fbm3(963, 0.70, 3, 0.55, tperiod=1)
+    low = _fbm3(964, 0.45, 2, 0.50, tperiod=1)
+    sts = [_field_stats(f) for f in (shape, detail, warp, low)]
+    def z(f, st, x, y, t):
+        return (f(x, y, t) - st[0]) / st[1]
+    yy, xx = np.mgrid[0:fh, 0:fw].astype(float)
+    u0 = (xx + 0.5) / fw - 0.5; v0 = (yy + 0.5) / fh - 0.5
+    def raw_frame(t):
+        ph = 2 * np.pi * t
+        u = u0 - 0.012 * np.sin(ph)
+        v = v0 - 0.010 * np.cos(ph + 0.4)
+        r = np.sqrt(u * u + v * v) * 2.0
+        th = np.arctan2(v, u) + 0.025 * np.sin(ph)
+        x = 0.5 * r * np.cos(th); y = 0.5 * r * np.sin(th)
+        w1 = z(warp, sts[2], x + 0.11, y + 0.47, t)
+        w2 = z(warp, sts[2], x + 0.71, y + 0.19, t)
+        wx = x + 0.055 * w1; wy = y + 0.055 * w2
+        s = z(shape, sts[0], wx, wy, t)
+        d = z(detail, sts[1], wx * 1.02 + 0.02 * w1, wy * 1.02 + 0.02 * w2, t)
+        lo = z(low, sts[3], x, y, t)
+        edge = 0.86 + 0.10 * lo
+        radial = (edge - r) / 0.20
+        field = 0.88 * radial + 0.62 * s + 0.16 * d
+        mask = _smooth3(np.clip((field - 0.10) / 0.18, 0, 1))
+        return np.clip(0.95 * mask * (0.95 + 0.05 * np.tanh(d * 0.8)), 0, 1)
+    raw = np.stack([raw_frame(i / frames) for i in range(frames)])
+    rows = (frames + cols - 1) // cols
+    sheet = np.zeros((rows * fh, cols * fw, 4), dtype=float)
+    for i in range(frames):
+        t = i / frames
+        target = 0.458 + 0.018 * np.cos(2 * np.pi * t + 0.2)
+        lo_s, hi_s = 0.0, 3.0
+        for _ in range(40):
+            mid = (lo_s + hi_s) * 0.5
+            if np.clip(raw[i] * mid, 0, 1).mean() < target:
+                lo_s = mid
+            else:
+                hi_s = mid
+        al = np.clip(raw[i] * (lo_s + hi_s) * 0.5, 0, 1)
+        r, c = divmod(i, cols)
+        sheet[r * fh:(r + 1) * fh, c * fw:(c + 1) * fw, :3] = 235.0
+        sheet[r * fh:(r + 1) * fh, c * fw:(c + 1) * fw, 3] = al * 255.0
+    return sheet
+
+sh = make_smooth_smoke_sheet(64, 128, 128, 8)
+save("particle/smoke/smoke2.png", sh, "RGBA")
+save_meta("particle/smoke/smoke2", clampuvs=False, nonpoweroftwo=True,
+          spritesheetsequences=[{"duration": 1, "frames": 64, "height": 128, "width": 128}])
 
 for rel, frames, fw, fh, cols, targ, warm in [
     ("particle/fire/fire1", 64, 128, 128, 8, 0.013, 0.55),

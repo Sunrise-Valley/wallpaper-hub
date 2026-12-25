@@ -2,7 +2,7 @@
 name = "we-scene"
 version = "0.2.0"
 edition = "2021"
-license = "MIT"
+license = "LicenseRef-MIT-NC"
 description = "Parser for Wallpaper Engine scene packages (PKGV container, TEX textures, scene.json scene graph)"
 
 [dependencies]

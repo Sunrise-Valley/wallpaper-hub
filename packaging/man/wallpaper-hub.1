@@ -1,4 +1,4 @@
-.TH WALLPAPER-HUB 1 "2026-12-22" "wallpaper-hub 1.1.14" "User Commands"
+.TH WALLPAPER-HUB 1 "2026-12-25" "wallpaper-hub 1.1.15" "User Commands"
 .SH NAME
 wallpaper-hub \- COSMIC front-end for the native Wallpaper Engine scene kernel
 .SH SYNOPSIS
@@ -11,10 +11,10 @@ is the graphical front-end for the native Wayland wallpaper kernel
 It lists local wallpapers, browses the Steam Workshop, manages downloads and
 edits per-wallpaper properties over the kernel's Unix control socket.
 .PP
-The application is normally started as a systemd user service. It is a pure client
-of the independent kernel service (wallpaper-native-kernel.service): closing the main
-window keeps it in the tray, and quitting from the tray exits the UI while the kernel
-keeps running and the wallpaper stays visible. Stop the wallpaper with
+The application is normally started as a systemd user service. The kernel service
+(wallpaper-native-kernel.service) is bound to the UI background: closing the main window
+keeps the UI in the tray and the wallpaper stays visible; quitting from the tray exits the
+UI and stops the kernel. The kernel can also be stopped directly with
 systemctl --user stop wallpaper-native-kernel.service.
 .SH OPTIONS
 .TP

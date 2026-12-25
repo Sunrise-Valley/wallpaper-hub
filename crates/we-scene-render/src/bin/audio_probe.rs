@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 //! **音频谱探针**（离线、无 GL）：把一段真实音频（裸 f32le 交错立体声 @48k，或先用
 //! ffmpeg/parec 解出来）喂进生产分析器 [`we_scene_render::audio::Analyzer`]，打印

@@ -1,4 +1,4 @@
-// Clean-room fallback passthrough fragment shader (MIT).
+// Clean-room fallback passthrough fragment shader (MIT-NC).
 uniform sampler2D g_Texture0;
 
 varying vec2 v_TexCoord;

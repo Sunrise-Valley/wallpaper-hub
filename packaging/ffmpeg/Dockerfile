@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-MIT-NC
 # 构建随包分发的私有 FFmpeg 运行时（LGPL-2.1+，无 GPL/nonfree 组件）。
 # 基线 Ubuntu 24.04（glibc 2.39）⇒ 产物可在 Debian 13 / Ubuntu 24.04–26.x / forky 上运行。
 FROM ubuntu:24.04

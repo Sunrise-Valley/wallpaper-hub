@@ -10,7 +10,7 @@
   <a href="https://sunrise-valley.github.io/wallpaper-hub/"><img alt="Official website" src="https://img.shields.io/badge/website-wallpaper--hub-0f766e"></a>
   <a href="https://github.com/Sunrise-Valley/wallpaper-hub/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Sunrise-Valley/wallpaper-hub/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/Sunrise-Valley/wallpaper-hub/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Sunrise-Valley/wallpaper-hub"></a>
-  <img alt="License: MIT" src="https://img.shields.io/github/license/Sunrise-Valley/wallpaper-hub">
+  <img alt="License: MIT-NC" src="https://img.shields.io/badge/license-MIT--NC-blue">
   <img alt="Platform: Linux / Wayland" src="https://img.shields.io/badge/platform-Linux%20%2F%20Wayland-informational">
 </p>
 
@@ -30,19 +30,17 @@ WebView.**
 
 > [!IMPORTANT]
 > **Wallpaper Engine official built-in assets are not bundled in this repository or
-> its packages.** Wallpaper Hub ships its own MIT-licensed compatibility fallback
+> its packages.** Wallpaper Hub ships its own MIT-NC-licensed compatibility fallback
 > assets (base shaders, shared shader helpers and particle/material compatibility
-> layers), so scenes render out of the box without Wallpaper Engine installed. If a
-> local Wallpaper Engine installation is present, the renderer scans native Steam,
-> Flatpak Steam, Snap Steam and extra libraries listed in `libraryfolders.vdf` for
-> `steamapps/common/wallpaper_engine/assets` (or `WE_ASSETS_DIR`), and prefers the
-> official assets for maximum fidelity.
+> layers). The renderer uses only resources inside `scene.pkg` and these built-in
+> assets; it never scans or loads Steam / Wallpaper Engine `assets` directories,
+> so scenes render out of the box without Wallpaper Engine installed.
 
 <p align="center">
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub main window: installed wallpapers with details and properties">
 </p>
 
-**Version:** 1.1.14 ·
+**Version:** 1.1.15 ·
 [Website](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -85,21 +83,22 @@ glibc ≥ 2.39), from [Releases](https://github.com/Sunrise-Valley/wallpaper-hub
 
 | System | Package | Notes |
 |---|---|---|
-| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.14_amd64.deb` | apt-family universal package; no system ffmpeg/libav required |
-| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.14-1.x86_64.rpm` | dnf/zypper-family universal package; same bundled FFmpeg |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.15_amd64.deb` | apt-family universal package; no system ffmpeg/libav required |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.15-1.x86_64.rpm` | dnf/zypper-family universal package; same bundled FFmpeg |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.14_amd64.deb
-# or: sudo dnf install ./wallpaper-hub-1.1.14-1.x86_64.rpm
+sudo apt install ./wallpaper-hub_1.1.15_amd64.deb
+# or: sudo dnf install ./wallpaper-hub-1.1.15-1.x86_64.rpm
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-native-kernel.service wallpaper-hub.service
 ```
 
 `enable` installs autostart links for both `graphical-session.target` (COSMIC /
-wlroots sessions) and `plasma-workspace.target` (KDE Plasma 5.27 / 6). The kernel is an
-independent background service and the UI is only a control-plane client: quitting the
-UI (or enabling just `wallpaper-native-kernel.service`) keeps wallpapers running; stop
-them with `systemctl --user stop wallpaper-native-kernel.service`.
+wlroots sessions) and `plasma-workspace.target` (KDE Plasma 5.27 / 6). The kernel service
+is bound to the UI background lifecycle: closing the main window keeps the UI in the
+tray and the wallpaper running; quitting from the tray or stopping `wallpaper-hub.service`
+stops the kernel and the wallpaper as well (you can still stop the kernel directly with
+`systemctl --user stop wallpaper-native-kernel.service`).
 
 For other distributions (e.g. Arch/Nix) or local changes, see [Building](docs/BUILDING.md),
 or run `packaging/build-deb.sh` / `packaging/build-rpm.sh`.
@@ -114,9 +113,9 @@ or run `packaging/build-deb.sh` / `packaging/build-rpm.sh`.
 - CLI: `we-ctl apply-scene <id|path>`, `pause`, `status` (the source tree ships it
   as `scripts/we-ctl`); target one or more screens with `--output <name>` /
   `--outputs A,B`, and use `we-ctl unassign` to drop per-screen overrides.
-- Closing the main window keeps the UI in the tray; quitting the UI leaves the
-  independent kernel service running, so the wallpaper stays visible (stop it with
-  `systemctl --user stop wallpaper-native-kernel.service`).
+- Closing the main window keeps the UI in the tray and the wallpaper running; quitting
+  the UI from the tray also stops the kernel and closes the wallpaper (you can still
+  stop it directly with `systemctl --user stop wallpaper-native-kernel.service`).
 - Downloads accept scene / video / image only. `application` / `web`, scripts, archives,
   symlinks and executables are rejected before import. The workshop detail panel offers an
   opt-in "Also subscribe on Steam Workshop" checkbox (unchecked by default; downloads never
@@ -167,14 +166,13 @@ or run `packaging/build-deb.sh` / `packaging/build-rpm.sh`.
   not implemented yet; scene soundtracks and video audio tracks play from the primary
   output only by default, with a Settings → Audio option to assign another output as the
   single audio owner (falling back to primary if it disconnects).
-- Some scenes reference built-in shaders/models. Official Wallpaper Engine built-in
-  assets are **not bundled** in this repository or its packages, but original
-  MIT-licensed compatibility fallback assets (shaders, utility descriptors and
-  procedurally generated textures) are built in so scenes render without Wallpaper Engine. If Wallpaper Engine is installed locally (Steam app 431960), the
-  renderer scans native, Flatpak and Snap Steam roots plus extra libraries in
-  `libraryfolders.vdf` for `steamapps/common/wallpaper_engine/assets` (`WE_ASSETS_DIR`
-  can override) and prefers the official assets. Lookup order: resources inside
-  `scene.pkg` → official assets if present → built-in compatibility assets.
+- Some scenes reference built-in shaders/models. Raw official Wallpaper Engine built-in
+  asset files are **not bundled** in this repository or its packages, and the renderer
+  does not search external Steam / Wallpaper Engine asset directories. It uses only
+  resources inside `scene.pkg` and its built-in MIT-NC-licensed compatibility assets
+  (shaders, utility descriptors, reference-restyled compatibility textures and
+  procedural utility textures), so scenes render without Wallpaper Engine. Lookup
+  order: resources inside `scene.pkg` → built-in compatibility assets.
 - Workshop scenes normally bundle materials they reference from other items inside
   `scene.pkg`; if something is genuinely missing, the Downloads page and the
   wallpaper's property page offer a download shortcut for the referenced item. Nothing
@@ -188,13 +186,16 @@ or run `packaging/build-deb.sh` / `packaging/build-rpm.sh`.
 ## Legal
 
 The project source code and built-in compatibility render assets
-(`crates/we-scene-render/assets-fallback/`, including procedurally generated textures)
-are original MIT-licensed code. Official
-Wallpaper Engine built-in assets (shaders, effects, materials, models, fonts, etc.)
-are **not included** in this repository or in its packages: when present, they are
-read at runtime from the user's own Wallpaper Engine installation under Steam (or
-`WE_ASSETS_DIR`) and take precedence. Those official assets remain the property of
-their respective rights holders and are **not covered by the MIT license**; see
+(`crates/we-scene-render/assets-fallback/`, including procedural utility textures and
+reference-guided restyled compatibility textures) are maintained by the project and
+distributed under the MIT Non-Commercial (MIT-NC) license (SPDX: `LicenseRef-MIT-NC`,
+see [LICENSE](LICENSE)) for non-commercial purposes only. Wallpaper Engine program
+files and original built-in asset files (shaders, effects, materials, models, fonts,
+raw textures, etc.) are **not included** in this repository or in its packages, and
+the renderer does not scan or read them at runtime; the built-in textures are derived
+restyled reconstructions and no raw reference files are stored here. Official names
+and original assets remain the property of their respective rights holders;
+third-party components keep their own licenses. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 Wallpaper Engine is a trademark of its owner and this project is not affiliated with
 Valve or Wallpaper Engine. Wallpapers are supplied by you; use only content you have

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MIT-NC
 //
 // 诊断小工具：把 scene.pkg 里的一张 `.tex` 解出来存成 PNG，用来肉眼验收解码器
 // （DXT/LZ4/裸像素这些"能出图但颜色可能错"的路径，必须看图）。
