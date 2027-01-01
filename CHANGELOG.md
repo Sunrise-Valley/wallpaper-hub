@@ -4,6 +4,33 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.16] - 2027-01-01
+
+### Added — Wallpaper Engine 2.9：Water Overlay 与 Quick Effects 兼容回退
+
+* 新增 clean-room 内置兼容效果 **Water Overlay**（`effects/wateroverlay/`、`materials/effects/wateroverlay.json`、`shaders/effects/wateroverlay.{vert,frag}`）：按官方文档实现重叠波浪扰动、透明度遮罩与边缘收敛（边框像素保持不动），支持 `scale` / `strength` / `animationspeed` 参数键（并兼容 `speed` 别名）。
+* 新增 **Quick Effects** 12 个文档预设的兼容回退资产：效果类预设 Depth parallax、Heat Haze、Water Ripple、Cloud Motion、Reactive fog、Light Shafts 与 Underwater（映射 Water Overlay）；粒子类预设 Snow、Rain、Screen drops、Dust motes、Light sparkle（`particles/quickeffects/` + `materials/quickeffects/`）；另提供 `quickeffects/<preset>/effect.json` 包装路径与 `shaders/quickeffects_common.h` 公共噪声/边缘辅助。
+* 渲染器资源解析扩展：特效定义、特效趟材质、粒子预设/子预设与粒子材质在 `scene.pkg` 找不到时回退到内置兼容资产；兼容 `particles/presets/`、`materials/presets/`、`materials/quickeffects/` 与 `quickeffects/<preset>/effect.json` 等价路径及 `quickeffects/` ↔ `effects/` shader 别名。
+* 验证：`we-scene-render` 349 passed；合成场景离线渲染确认 Water Overlay 与 6 个效果预设 0 跳过、时间动画/鼠标视差/边框固定生效，5 个 Quick Effects 粒子预设成功生成并渲染粒子；真实 2.9 样本验证待后续进行。
+* 注：Quick Effects 的控制器 `preset.json`、SceneScript、透视层与 `collisionmodelstatic` 等运行时格式仍留待真实 2.9 样本核对后再补。
+
+### Fixed — 最大化窗口盖住壁纸时后台黑屏/worker 反复重启
+
+* 修复交帧冻结后仍会提交下一帧导致 `eglSwapBuffers` 永久阻塞的问题：`wl_surface.frame` 回调超过 100 ms 且当前有最大化/全屏窗口盖住壁纸时，不再按兜底放行去提交新帧，而是先冻结在最后一帧；窗口恢复后自动解除冻结继续出帧。
+* 表面被合成器关闭后重建（锁屏/输出重配）不再从兜底深灰纯色淡入：只有抓到真正旧帧才启动 crossfade，否则首帧直接显示完整新场景，避免最大化遮挡时冻结在近黑过渡帧。
+* 关闭 COSMIC/wlroots 每次窗口状态批次的 `[状态]` / `[done]` 刷屏日志（排障时设 `WE_DEBUG_WINDOWS=1` 打开），显著减少 journal 体积。
+* 日志实测（2026-12-30~2027-01-01）：最大化遮罩触发 `eglSwapBuffers 已挂 1830 ms` → 冻结；锁屏/输出重配时表面关闭因交帧仍挂着走 exit 76，worker 反复重启并重建场景；崩溃前日志周期出现 `交帧挂满 15000 ms ⇒ 退出 76`。
+
+### Changed — 配速：不再因上游合成器抖动误降帧
+
+* 自适应降帧只在**自身渲染持续超载**时触发：最近窗口至少 60% 帧晚一个刷新，且上屏间隔中位数也超过目标周期。COSMIC Background 层实测的“多数帧精准 + 少量早晚一刷新”模式（中位数仍在目标档）不再被当成渲染不过来，避免 48/60fps 请求被自动连降到 24fps。
+* 修复相位校准被饿死：换 fps 后从“连续 30 个间隔都命中目标档”改为固定排空 30 个间隔即开始 Probe；上游抖动下不再永远等不到 `开始校准上屏相位`。校准期间（含排空阶段）不做自适应降档；若扫遍候选仍无干净相位，记录实际偏离比例并停止每 30 秒自动重扫，直到换 fps/场景/策略变化。
+
+### 打包与验证
+
+* 通用 `wallpaper-hub_1.1.16_amd64.deb`（glibc ≥ 2.39，私有 LGPL FFmpeg 8.0.1，sha256 `7bdb15249ec7d1bfdd2ad502f0e3e0effb5d1e7c7bb8f950852a0dc93d86d1f7`）与 `wallpaper-hub-1.1.16-1.x86_64.rpm`（sha256 `45221a09de0494ec92372ec27f0255c7459830e6cbf873482e8c22f84195067c`）；包内 145 个 fallback 资产文件与源码一致，AppStream/desktop 校验及从包内提取的 `we-native`/`wallpaper-hub --version`（`PATH=/nonexistent`）通过。
+* 测试：`we-core` 18 passed（1 ignored）、`we-protocol` 7、`we-scene` 45、`we-scene-render` 349、`we-native` 129、`wallpaper-hub` 237 passed（6 ignored）；本地安装 `1.1.15+local.7` 后内核/Hub 服务重启正常，最大化窗口低帧模式下 `commit_pending_ms=0`、无 worker 重启。
+
 ## [1.1.15] - 2026-12-25
 
 ### Changed — 仅使用内置兼容资产；许可证改为 MIT-NC；内核随 UI 退出停止

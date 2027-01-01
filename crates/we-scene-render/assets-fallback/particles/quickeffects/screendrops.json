@@ -1,0 +1,59 @@
+{
+  "material": "materials/quickeffects/screendrops.json",
+  "maxcount": 120,
+  "starttime": 3,
+  "emitter": [
+    {
+      "name": "boxrandom",
+      "origin": "0 0 0",
+      "directions": "1 1 0",
+      "distancemin": "0 0 0",
+      "distancemax": "1450 820 0",
+      "rate": 26
+    }
+  ],
+  "initializer": [
+    {
+      "name": "lifetimerandom",
+      "min": 2.2,
+      "max": 4.5
+    },
+    {
+      "name": "sizerandom",
+      "min": 14,
+      "max": 30
+    },
+    {
+      "name": "velocityrandom",
+      "min": "-10 -160 0",
+      "max": "10 -65 0"
+    },
+    {
+      "name": "colorrandom",
+      "min": "180 215 240",
+      "max": "230 245 255"
+    },
+    {
+      "name": "alpharandom",
+      "min": 0.3,
+      "max": 0.75
+    }
+  ],
+  "operator": [
+    {
+      "name": "movement",
+      "gravity": "0 -18 0",
+      "drag": 0.1
+    },
+    {
+      "name": "alphafade",
+      "fadeintime": 0.1,
+      "fadeouttime": 0.85
+    }
+  ],
+  "renderer": [
+    {
+      "name": "sprite"
+    }
+  ]
+}

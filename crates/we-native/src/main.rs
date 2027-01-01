@@ -1635,6 +1635,12 @@ mod serve {
     }
 }
 
+/// 窗口跟踪诊断日志（`[状态]` / `[done]`）默认关闭：COSMIC 每次状态批次都会发
+/// `done`，常驻时会刷满 journal。排障时设 `WE_DEBUG_WINDOWS=1` 打开。
+fn debug_windows() -> bool {
+    std::env::var_os("WE_DEBUG_WINDOWS").is_some()
+}
+
 const NAMESPACE: &str = "we-native";
 
 /// "上次应用的壁纸"状态文件。
@@ -2271,6 +2277,7 @@ fn main() {
         phase_bad_windows: 0,
         phase_cal_done_at: None,
         phase_locked: None,
+        phase_recal_allowed: true,
         present_timing: std::env::var("WE_PRESENT_TIMING")
             .map(|v| v.trim() != "0")
             .unwrap_or(true),
@@ -2874,6 +2881,20 @@ const PHASE_BAD_WINDOWS_TO_RECAL: u32 = 2;
 const PHASE_RECAL_MIN_SECS: u64 = 30;
 /// 每次切相位后丢掉前几个间隔（切换本身会造成一个过渡帧）。
 const PHASE_WARMUP_N: u32 = 4;
+/// 换 fps/降档后先等多少个上屏间隔再进入 Probe。
+///
+/// 旧实现要求「连续 30 个间隔都恰好落在目标刷新档」，任何早/晚一帧都把计数重置回 30。
+/// 在 144Hz COSMIC 上 Background 层实测有 8%～19% 的间隔偏离目标档，连续 30 个全中的
+/// 概率极低，相位校准会被永远饿死（`[配速] 开始校准上屏相位` 从不出现）。现在只做固定
+/// 排空：数满 30 个间隔（无论好坏）就开 Probe，让换档前在飞的旧周期帧过去即可。
+const PHASE_ARM_DELAY_N: u32 = 30;
+/// 自适应降帧只认「自身渲染持续超载」：
+/// 最近窗口里至少这么大比例的帧晚了一个刷新，且中位数间隔也高于目标周期。
+/// 上游合成器调度抖动会同时产生早帧和晚帧（中位数仍落在目标刷新档上），
+/// 不能当成我们渲染不过来而自动降档。
+const PACE_OVERLOAD_LATE_FRAC: f64 = 0.60;
+/// 中位数间隔至少超过目标周期的这个比例，才算持续超载（容忍取整误差）。
+const PACE_OVERLOAD_MEDIAN_RATIO: f64 = 1.05;
 
 /// 视频音轨倍率：0 拷贝逐帧按目标帧率推进，音频按 `目标帧率/源帧率` 同倍变速保持同步；
 /// shm 老路按源帧率 `-re` 播放 ⇒ 1.0。接近 1（±1%）按 1 处理，避免无意义的 atempo 重采样。
@@ -3210,12 +3231,16 @@ struct Wall {
     phase_cal: Option<PhaseCal>,
     /// 新场景/新档位 ⇒ 等一段时间再开始校准（先让换档的在飞帧/网格重置过去）。
     phase_cal_arm: bool,
-    /// 开始校准前还要看多少个上屏间隔（换 fps 后旧周期的在飞帧不算）。
+    /// 固定排空还要数多少个上屏间隔（不要求命中目标档，见 [`PHASE_ARM_DELAY_N`]）。
     phase_cal_delay: u32,
     /// 运行监控：连续多少个 128 窗口坏帧超阈值。
     phase_bad_windows: u32,
     /// 上次校准完成时刻（重新校准的冷却时间）。
     phase_cal_done_at: Option<std::time::Instant>,
+    /// 上次校准是否找到过干净候选。上游合成器自身抖得厉害时，扫遍候选也只能得到
+    /// “未找到完全干净的候选”；此时不能再每 30 秒自动重扫一遍（每次重扫都会来回
+    /// 挪相位）。换 fps / 换场景 / 策略变化重新 `begin_phase_cal` 时恢复为 true。
+    phase_recal_allowed: bool,
     /// 已校准生效的 (fps, pace_drop)。换壁纸时若档位没变，网格相位被 `next_grid_slot`
     /// 保留 ⇒ 不用重新校准；换 fps/降档才重来。
     phase_locked: Option<(u64, u32)>,
@@ -4053,7 +4078,10 @@ impl Wall {
                 // 继续冻结就是纯黑屏。实测：交帧挂起冻结 → 显示器热插拔重建表面 →
                 // 黑屏直到重启。Recreate 分支的前提就是没有在途交帧，解除是安全的。
                 self.clear_commit_stall("表面重建");
-                self.fade_t_apply = Some(std::time::Instant::now());
+                // 新表面没有任何旧画面；不要再从兜底深灰淡入（那会让首帧接近黑色，
+                // 若马上被最大化窗口挡住并冻结，用户看到的就是"黑屏"）。
+                self.fade_src = None;
+                self.fade_t_apply = None;
                 let s = self.surfaces.remove(index);
                 println!(
                     "[层壳] {name} 的表面被合成器关闭：已摘除并重建（剩 {} 个表面）{}",
@@ -4292,7 +4320,7 @@ impl Wall {
                         Err(e) => eprintln!("[过渡] 旧帧抓取失败（改用兜底纯色 {fb:?}）：{e}"),
                     }
                 } else {
-                    println!("[过渡] 没有旧场景 ⇒ 预热/淡出用兜底纯色 {fb:?}（绝不留纯黑）");
+                    println!("[过渡] 没有旧场景 ⇒ 构建期预热用兜底纯色 {fb:?}（首帧直接显示新场景，不淡入）");
                 }
             }
             self.scene = None; // 旧渲染器随 GL 上下文一起丢（eglDestroySurface + wl_egl_window）
@@ -5694,6 +5722,21 @@ impl Wall {
                 self.cb_gated += 1;
                 return false;
             }
+            // 回调超时：若此时有最大化/全屏窗口盖住壁纸，合成器很可能已经停止给这张
+            // 背景层送 frame 回调（COSMIC 实测如此）。这时**不要**按兜底放行去调
+            // `eglSwapBuffers`：Wayland EGL（swap interval 1）会永远等那个不会来的
+            // 回调，把 `we-commit` 线程钉死，之后只能退出/重建 ⇒ 后台黑屏 + 重启。
+            // 先冻结在最后一帧（不提交新帧）；窗口恢复时 `recompute_suppression`
+            // 会调用 `clear_commit_stall` 解除冻结并继续出帧。
+            if hold_on_frame_cb_timeout(self.any_window_covering()) {
+                self.frame_gate_expire();
+                self.commit_stall_hold = true;
+                println!(
+                    "【交帧】 frame 回调超时（{} ms）且有最大化/全屏窗口盖住壁纸 ⇒ 冻结当前帧（不提交新帧，等窗口恢复）",
+                    FRAME_CB_MAX_WAIT_MS
+                );
+                return false;
+            }
             // 兜底到点：丢掉这个回调再往下走（记一次 cb_timeouts）
             self.frame_gate_expire();
         }
@@ -5955,20 +5998,23 @@ impl Wall {
         self.phase_cal = None;
         self.phase_cal_arm = false;
         self.phase_locked = None;
+        self.phase_recal_allowed = true;
         if self.presentation.is_none() || !self.present_timing {
             return;
         }
         self.phase_bias_ms = 0.0;
         self.phase_bad_windows = 0;
+        self.pace_strikes = 0;
         // 旧档位/搜索期的间隔不能留到校准结束后的自适应窗口里。
         self.pres_gaps = [0.0; 128];
         self.pres_gap_i = 0;
         self.cb_gaps = [0.0; 128];
         self.cb_gap_i = 0;
         self.phase_cal_arm = true;
-        // 换 fps/换场景后，旧周期的在飞帧还会送来几个 3/4 刷新的间隔；先等 30 个间隔
-        // （48fps ≈ 0.6s）再采样，否则会把过渡帧当成相位坏帧，选出一个假的好相位。
-        self.phase_cal_delay = 30;
+        // 换 fps/换场景后，旧周期的在飞帧还会送来几个 3/4 刷新的间隔；先排空固定
+        // 30 个间隔（48fps ≈ 0.6s）再采样。这里**不能**要求每个间隔都在目标档上：
+        // 上游 COSMIC 抖动下连续 30 个干净帧几乎不可能出现，会把校准饿死。
+        self.phase_cal_delay = PHASE_ARM_DELAY_N;
     }
 
     fn start_phase_probe(&mut self) {
@@ -6093,6 +6139,7 @@ impl Wall {
                     self.phase_cal = None;
                     self.phase_cal_done_at = Some(std::time::Instant::now());
                     self.phase_locked = Some((self.fps, self.pace_drop));
+                    self.phase_recal_allowed = false;
                 }
             }
             PhaseCal::Verify {
@@ -6136,10 +6183,18 @@ impl Wall {
                     self.phase_cal = None;
                     self.phase_cal_done_at = Some(std::time::Instant::now());
                     self.phase_locked = Some((self.fps, self.pace_drop));
+                    self.phase_recal_allowed = true;
                 } else {
                     let frac = bad as f32 / total as f32;
-                    if best.map_or(true, |(_, b)| frac < b) {
-                        best = Some((offset, frac));
+                    match best {
+                        // 同一候选的 Verify 实测覆盖先前 Probe/Search 的乐观分数，
+                        // 否则失败收尾时会把“抽样 0 坏帧、Verify 却脏”的候选报成偏离 0%。
+                        Some((bo, _)) if (bo - offset).abs() < 1e-6 => {
+                            best = Some((offset, frac));
+                        }
+                        Some((_, b)) if frac < b => best = Some((offset, frac)),
+                        None => best = Some((offset, frac)),
+                        _ => {}
                     }
                     if next_idx < PHASE_CANDIDATES.len() {
                         self.phase_bias_ms = PHASE_CANDIDATES[next_idx];
@@ -6160,6 +6215,7 @@ impl Wall {
                         self.phase_cal = None;
                         self.phase_cal_done_at = Some(std::time::Instant::now());
                         self.phase_locked = Some((self.fps, self.pace_drop));
+                        self.phase_recal_allowed = false;
                     }
                 }
             }
@@ -6195,15 +6251,12 @@ impl Wall {
                     let k = (dt / ref_ms).round().clamp(1.0, 9.0) as u8;
                     if let Some(exp) = self.expected_pres_k(ref_ms) {
                         if self.phase_cal_arm {
-                            // 连续落在新档位上才算换档完成；旧周期在飞的帧会重置计时。
-                            if k == exp {
-                                if self.phase_cal_delay > 0 {
-                                    self.phase_cal_delay -= 1;
-                                } else {
-                                    self.start_phase_probe();
-                                }
+                            // 固定排空：坏帧也计数，不因上游抖动重置回 30（否则校准永远
+                            // 开始不了）。旧周期在飞的帧最多几个间隔就会被这 30 个吃掉。
+                            if self.phase_cal_delay > 0 {
+                                self.phase_cal_delay -= 1;
                             } else {
-                                self.phase_cal_delay = 30;
+                                self.start_phase_probe();
                             }
                         } else {
                             self.cal_step(k, exp);
@@ -6235,6 +6288,7 @@ impl Wall {
                 if n >= 64 && bad * 100 > n as u32 * 15 {
                     self.phase_bad_windows += 1;
                     if self.phase_bad_windows >= PHASE_BAD_WINDOWS_TO_RECAL
+                        && self.phase_recal_allowed
                         && self.phase_cal.is_none()
                         && !self.phase_cal_arm
                         && self.phase_cal_done_at.map_or(true, |t| {
@@ -6328,19 +6382,22 @@ impl Wall {
         scene_period(fps, None)
     }
 
-    /// 自适应降帧：最近 128 个合成器帧间隔里如果**超期比例 ≥10%**且连续两个窗口
-    /// 都如此，就多等一个刷新（例如 144Hz：48 → 36 → 28.8 → 24），逐档降到一个
-    /// 能稳住的整数刷新档；**最低 24fps**（再低内容更新太少，观感反而更顿）。
+    /// 自适应降帧：**只在自身渲染持续超载时**多等一个刷新（例如 144Hz：48 → 36 →
+    /// 28.8 → 24），逐档降到一个能稳住的整数刷新档；**最低 24fps**。
     ///
-    /// 为什么需要：GPU 帧时间偶尔超过「k 个刷新」的预算 ⇒ 合成器只能再等一个刷新
-    /// （多 6.9ms），肉眼就是一次轻微「顿」。降一档换取稳定的整数刷新节奏。
+    /// 判据见 [`pace_own_overload`]：窗口里至少 60% 的帧晚了一个刷新，且中位数间隔
+    /// 也高于目标周期。上游合成器（COSMIC Background 层）的调度抖动会产生“早一帧
+    /// + 晚一帧、中位数仍在目标档”的模式，它不是我们渲染不过来，不能因此降档——
+    /// 实测这会把 48/60 一路降到 24fps，而问题一点没解决。
+    ///
     /// 只降不升；换壁纸 / 改 fps 时重置。`WE_PACE_AUTO=0` 可关。
     fn consider_pace_adapt(&mut self, frames: u64) {
         if !pace_auto_on() {
             return;
         }
-        // 校准期间不做自适应降档：校准正在主动挪相位，降档会同时改周期，样本全混。
-        if self.phase_cal.is_some() {
+        // 校准（含换档后的固定排空）期间不做自适应降档：要么正在主动挪相位，要么
+        // 样本里还混着换档过渡帧，都会把周期判断搅乱。
+        if self.phase_cal.is_some() || self.phase_cal_arm {
             return;
         }
         // 构建/首帧/交叉淡入期的帧间隔不代表稳态 ⇒ 至少跑满 128 帧再看
@@ -6359,26 +6416,30 @@ impl Wall {
             }
         }
         let period_ms = self.scene_period().as_secs_f64() * 1000.0;
-        // 有 `wp_presentation` 时只用真实上屏间隔判断超期；`frame` 回调的时间戳是
+        // 有 `wp_presentation` 时只用真实上屏间隔判断；`frame` 回调的时间戳是
         // 整数毫秒，不代表真正上屏，不能用来降档。
-        let frac = {
-            if self.present_timing && self.presentation.is_some() {
+        let (frac, overloaded) = {
+            let gaps: &[f32] = if self.present_timing && self.presentation.is_some() {
                 let n = self.pres_gap_i.min(self.pres_gaps.len());
                 if n < 32 {
                     return;
                 }
-                pace_late_frac(&self.pres_gaps[..n], period_ms)
+                &self.pres_gaps[..n]
             } else {
                 let n = self.cb_gap_i.min(self.cb_gaps.len());
                 if n < 32 {
                     return;
                 }
-                pace_late_frac(&self.cb_gaps[..n], period_ms)
-            }
+                &self.cb_gaps[..n]
+            };
+            (
+                pace_late_frac(gaps, period_ms),
+                pace_own_overload(gaps, period_ms),
+            )
         };
-        // 逐档下降，最低 24fps。只降不升；连续两个窗口 ≥10% 帧真正超期
-        // （>1.10×周期，即漏掉一个刷新）才降一档。
-        if frac < 0.10 {
+        // 逐档下降，最低 24fps。只降不升；连续两个窗口都属于“自身持续超载”
+        // （见 `pace_own_overload`）才降一档；合成器早/晚帧抖动不触发。
+        if !overloaded {
             self.pace_strikes = 0;
             return;
         }
@@ -6401,7 +6462,7 @@ impl Wall {
         self.cb_gap_i = 0;
         self.cb_last_ts = 0;
         println!(
-            "[配速] 连续两个窗口超期（最近 {:.0}%） ⇒ 自动降到 {:.2} fps（周期 {:.3} ms）",
+            "[配速] 连续两个窗口自身渲染超载（最近 {:.0}% 晚帧，中位数也超过目标周期） ⇒ 自动降到 {:.2} fps（周期 {:.3} ms）",
             frac * 100.0,
             eff,
             next.as_secs_f64() * 1000.0
@@ -6465,8 +6526,10 @@ impl Wall {
             // 切换过渡（第二半）：把旧帧当**预热帧**交给新渲染器 —— 建 EGL 窗口那次
             // "清屏 + swap" 改成画旧帧 ⇒ 场景构建（几百毫秒）期间屏幕上是旧画面，**不是黑**。
             // 没拿到旧帧（第一次 apply / 从图片视频切过来）⇒ 用兜底纯色（绝不留纯黑）。
+            let fade_src_old = self.fade_src.take();
+            let have_old_frame = fade_src_old.is_some();
             let preload: Option<(u32, u32, Vec<u8>)> = if self.fade_ms > 0.0 {
-                self.fade_src.take().or_else(|| {
+                fade_src_old.or_else(|| {
                     let [r, g, b] = self.fade_fallback;
                     Some((1u32, 1u32, vec![r, g, b, 255]))
                 })
@@ -6530,7 +6593,10 @@ impl Wall {
                         // 省电档（effects=none）在首帧之后立刻冻结 ⇒ **不能**起 crossfade：
                         // 冻结会停在 α≈1（旧帧），新静态帧永远露不出来。预热帧已经由
                         // `open_window_fade` 在构建期间显示，首帧直接硬切过来即可。
-                        let dm = if self.effects_on { self.fade_ms } else { 0.0 };
+                        // 没有真正的旧帧（首次 apply / 表面重建）时也只把兜底纯色当构建期
+                        // 预热，不启动 crossfade：否则首帧接近兜底深灰，被遮挡冻结时看起来
+                        // 就是黑屏，而且首个完整画面还要等淡入结束。
+                        let dm = if self.effects_on && have_old_frame { self.fade_ms } else { 0.0 };
                         if dm <= 0.0 {
                             if !self.effects_on {
                                 println!("[省电] effects=none ⇒ 跳过 crossfade（首帧后即冻结为静态）");
@@ -7044,6 +7110,27 @@ fn pace_late_frac(gaps: &[f32], period_ms: f64) -> f64 {
         / n
 }
 
+/// 最近窗口是否属于**自身渲染持续超载**（而不是上游合成器抖动）。
+///
+/// 两个条件同时满足才算：
+/// 1. 晚帧（>1.10×周期，即晚一个刷新）占比 ≥ [`PACE_OVERLOAD_LATE_FRAC`]；
+/// 2. 间隔中位数 > 目标周期 × [`PACE_OVERLOAD_MEDIAN_RATIO`]。
+///
+/// COSMIC 的调度抖动是“早一个刷新 + 晚一个刷新”成对出现、多数帧仍落在目标档上，
+/// 中位数不会超过目标；只有我们真的画不过来时，晚帧才会占多数并抬高整个中位数。
+fn pace_own_overload(gaps: &[f32], period_ms: f64) -> bool {
+    if gaps.is_empty() || !period_ms.is_finite() || period_ms <= 0.0 {
+        return false;
+    }
+    if pace_late_frac(gaps, period_ms) < PACE_OVERLOAD_LATE_FRAC {
+        return false;
+    }
+    let mut v = gaps.to_vec();
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median = v[v.len() / 2] as f64;
+    median > period_ms * PACE_OVERLOAD_MEDIAN_RATIO
+}
+
 /// `WE_PACE_SNAP=0` ⇒ 不按屏刷新率吸附。
 fn pace_snap_on() -> bool {
     std::env::var("WE_PACE_SNAP").map(|v| v.trim() != "0").unwrap_or(true)
@@ -7153,6 +7240,15 @@ const FRAME_CB_MAX_WAIT_MS: u64 = 100;
 /// 冻结当前帧并停止出帧（不退出）。1.5 s 比正常 400 ms 的 deadline 宽，也远小于
 /// `commit_lost_ms` 的 15 s，避免第一次抖动就误判。
 const COMMIT_STALL_FREEZE_MS: u64 = 1500;
+
+/// `wl_surface.frame` 回调超时后，是否应该先冻结而不是放行提交新帧。
+///
+/// 有最大化/全屏窗口盖住壁纸时，合成器可能已经不再给背景层送 frame 回调；
+/// 此时若照旧调用 `eglSwapBuffers`，Wayland EGL（swap interval 1）会永久阻塞在
+/// `we-commit` 线程里，后续只能退出/重建，表现为最大化时后台黑屏。
+fn hold_on_frame_cb_timeout(any_covering_window: bool) -> bool {
+    any_covering_window
+}
 
 fn initial_fps() -> u64 {
     if let Ok(v) = std::env::var("WE_SCENE_FPS") {
@@ -8179,6 +8275,12 @@ impl Wall {
 mod sleep_tests {
     use super::*;
 
+    #[test]
+    fn covered_frame_cb_timeout_freezes_instead_of_calling_swap() {
+        assert!(hold_on_frame_cb_timeout(true), "有盖住壁纸的窗口时回调超时应冻结，不能调 swap");
+        assert!(!hold_on_frame_cb_timeout(false), "没有盖住窗口时保留 100ms 兜底放行");
+    }
+
     fn facts(fullscreen: bool, maximized: bool, minimized: bool, covers: bool) -> WindowFacts {
         WindowFacts {
             fullscreen,
@@ -8395,7 +8497,9 @@ impl Dispatch<ct::zcosmic_toplevel_info_v1::ZcosmicToplevelInfoV1, GlobalData> f
             // 会**先于**老窗口的 maximized 到达，中途重算会得到"没有窗口挡屏"的假象，
             // 于是壁纸醒一下又立刻睡回去（实测踩过：新窗口出现时睡→醒→睡连跳）。
             Event::Done => {
-                println!("[done] 状态批次（已跟踪 {} 个窗口）", state.windows.len());
+                if debug_windows() {
+                    println!("[done] 状态批次（已跟踪 {} 个窗口）", state.windows.len());
+                }
                 state.recompute_suppression();
             }
             _ => {}
@@ -8432,14 +8536,16 @@ impl Dispatch<ct::zcosmic_toplevel_handle_v1::ZcosmicToplevelHandleV1, Arc<Mutex
                     // 窗口都被误判为最大化（部分遮挡永远轮不到、最大化选项反而
                     // 控制了所有遮挡窗口）。与 wlroots 共用按 4 字节切分的解析。
                     apply_toplevel_states(&mut f, &state);
-                    println!(
-                        "[状态] {:<28} fullscreen={:<5} maximized={:<5} activated={:<5} minimized={}",
-                        if f.title.is_empty() { f.app_id.clone() } else { f.title.clone() },
-                        f.fullscreen,
-                        f.maximized,
-                        f.activated,
-                        f.minimized
-                    );
+                    if debug_windows() {
+                        println!(
+                            "[状态] {:<28} fullscreen={:<5} maximized={:<5} activated={:<5} minimized={}",
+                            if f.title.is_empty() { f.app_id.clone() } else { f.title.clone() },
+                            f.fullscreen,
+                            f.maximized,
+                            f.activated,
+                            f.minimized
+                        );
+                    }
                 }
                 Event::Geometry {
                     output,
@@ -8625,14 +8731,16 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Wall {
             Event::State { state: raw } => {
                 let mut f = facts.lock().unwrap();
                 apply_toplevel_states(&mut f, &raw);
-                println!(
-                    "[状态] {:<28} fullscreen={:<5} maximized={:<5} activated={:<5} minimized={}",
-                    if f.title.is_empty() { f.app_id.clone() } else { f.title.clone() },
-                    f.fullscreen,
-                    f.maximized,
-                    f.activated,
-                    f.minimized
-                );
+                if debug_windows() {
+                    println!(
+                        "[状态] {:<28} fullscreen={:<5} maximized={:<5} activated={:<5} minimized={}",
+                        if f.title.is_empty() { f.app_id.clone() } else { f.title.clone() },
+                        f.fullscreen,
+                        f.maximized,
+                        f.activated,
+                        f.minimized
+                    );
+                }
             }
             // 协议把 title/app_id/output/state 成组发完后再发 done：这一刻统一重算
             Event::Done => recompute = true,
@@ -8753,14 +8861,16 @@ impl Dispatch<OrgKdePlasmaWindow, Arc<Mutex<WindowFacts>>> for Wall {
                 Event::AppIdChanged { app_id } => f.app_id = app_id,
                 Event::StateChanged { flags } => {
                     apply_kde_state(&mut f, flags);
-                    println!(
-                        "[状态] {:<28} fullscreen={:<5} maximized={:<5} activated={:<5} minimized={}",
-                        if f.title.is_empty() { f.app_id.clone() } else { f.title.clone() },
-                        f.fullscreen,
-                        f.maximized,
-                        f.activated,
-                        f.minimized
-                    );
+                    if debug_windows() {
+                        println!(
+                            "[状态] {:<28} fullscreen={:<5} maximized={:<5} activated={:<5} minimized={}",
+                            if f.title.is_empty() { f.app_id.clone() } else { f.title.clone() },
+                            f.fullscreen,
+                            f.maximized,
+                            f.activated,
+                            f.minimized
+                        );
+                    }
                     if f.initialized {
                         recompute = true;
                     }
@@ -9137,6 +9247,45 @@ mod scene_sched_tests {
         let mut mixed = [21.0f32; 64];
         mixed[0] = 27.8;
         assert!(pace_late_frac(&mixed, 20.833) < 0.10);
+    }
+
+    /// 自适应降档只认“自身持续超载”。COSMIC Background 层的实测抖动是
+    /// 多数帧精准落在目标档 + 少量早/晚一个刷新（中位数仍在目标档），不能因为它
+    /// 把 48/60 一路降到 24fps。
+    #[test]
+    fn own_overload_ignores_compositor_early_late_jitter() {
+        // COSMIC 形态：12.5% 早一帧 + 12.5% 晚一帧 + 75% 精准，中位数仍是目标周期。
+        let mut cosmic = [20.834f32; 128];
+        for i in 0..16 {
+            cosmic[i * 4] = 13.889;
+            cosmic[i * 4 + 1] = 27.779;
+        }
+        assert!(pace_late_frac(&cosmic, 20.834) > 0.10);
+        assert!(!pace_own_overload(&cosmic, 20.834));
+
+        // 即使四分之一是晚帧，只要中位数仍在目标档（偶发毛刺，不是持续超载）。
+        let mut sparse_late = [20.834f32; 128];
+        for x in sparse_late.iter_mut().take(32) {
+            *x = 27.779;
+        }
+        assert!(!pace_own_overload(&sparse_late, 20.834));
+
+        // 早/晚各一半：互相抵消，同样不算自身持续超载。
+        let mut half = [20.834f32; 128];
+        for (i, x) in half.iter_mut().enumerate() {
+            *x = if i % 2 == 0 { 27.779 } else { 13.889 };
+        }
+        assert!(!pace_own_overload(&half, 20.834));
+
+        // 整数毫秒取整（21ms vs 20.833ms）更不算超载。
+        assert!(!pace_own_overload(&[21.0f32; 64], 20.833));
+
+        // 自身渲染真的持续超载：≥60% 帧晚一个刷新，中位数也被抬高 ⇒ 触发。
+        let mut overloaded = [20.834f32; 128];
+        for x in overloaded.iter_mut().take(90) {
+            *x = 27.779;
+        }
+        assert!(pace_own_overload(&overloaded, 20.834));
     }
 
     /// 出一条帧之后：没到期就在 prev 上累加（吸收工作时间）；落后太多就对齐到现在。

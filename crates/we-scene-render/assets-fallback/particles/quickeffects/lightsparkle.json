@@ -1,0 +1,68 @@
+{
+  "material": "materials/quickeffects/lightsparkle.json",
+  "maxcount": 180,
+  "starttime": 3,
+  "emitter": [
+    {
+      "name": "boxrandom",
+      "origin": "0 0 0",
+      "directions": "1 1 0",
+      "distancemin": "0 0 0",
+      "distancemax": "1400 800 0",
+      "rate": 55
+    }
+  ],
+  "initializer": [
+    {
+      "name": "lifetimerandom",
+      "min": 0.8,
+      "max": 2.2
+    },
+    {
+      "name": "sizerandom",
+      "min": 6,
+      "max": 20
+    },
+    {
+      "name": "velocityrandom",
+      "min": "-12 -10 0",
+      "max": "12 12 0"
+    },
+    {
+      "name": "colorrandom",
+      "min": "255 225 160",
+      "max": "255 255 245"
+    },
+    {
+      "name": "alpharandom",
+      "min": 0.3,
+      "max": 0.9
+    }
+  ],
+  "operator": [
+    {
+      "name": "movement",
+      "gravity": "0 0 0",
+      "drag": 0.4
+    },
+    {
+      "name": "oscillatealpha",
+      "frequencymin": 2.0,
+      "frequencymax": 5.0,
+      "scalemin": 0.2,
+      "scalemax": 1.0,
+      "phasemin": 0,
+      "phasemax": 1
+    },
+    {
+      "name": "alphafade",
+      "fadeintime": 0.15,
+      "fadeouttime": 0.82
+    }
+  ],
+  "renderer": [
+    {
+      "name": "sprite"
+    }
+  ]
+}

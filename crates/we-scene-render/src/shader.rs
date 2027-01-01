@@ -416,6 +416,30 @@ fn lookup(name: &str, pkg: &we_scene::pkg::Pkg, pkg_bytes: &[u8], assets: &Path)
             return Some(t);
         }
     }
+    // Quick Effects 的 shader 可能写成 `quickeffects/<名>`，而内置兼容资产按
+    // 标准效果路径 `effects/<名>` 存放（反向也兼容）。只作为包内与同路径回退
+    // 都找不到后的等价路径尝试。
+    let mut aliases: Vec<String> = Vec::new();
+    if let Some(rest) = name.strip_prefix("quickeffects/") {
+        aliases.push(format!("effects/{rest}"));
+    }
+    if let Some(rest) = name.strip_prefix("effects/") {
+        aliases.push(format!("quickeffects/{rest}"));
+    }
+    for alias in aliases {
+        for cand in [format!("shaders/{alias}"), alias.clone()] {
+            if let Some(b) = pkg.get(pkg_bytes, &cand) {
+                if b.len() <= MAX_SHADER_FILE_BYTES {
+                    return Some(String::from_utf8_lossy(b).to_string());
+                }
+            }
+        }
+        for cand in [assets.join("shaders").join(&alias), assets.join(&alias)] {
+            if let Some(t) = read_shader_file(&cand) {
+                return Some(t);
+            }
+        }
+    }
     None
 }
 

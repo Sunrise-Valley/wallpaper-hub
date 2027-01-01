@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "replacementkey": "waterripple",
+  "name": "ui_editor_effect_water_ripple_title",
+  "description": "ui_editor_effect_water_ripple_description",
+  "group": "animate",
+  "passes": [{"material": "materials/effects/waterripple.json"}],
+  "dependencies": [
+    "materials/effects/waterripple.json",
+    "shaders/effects/waterripple.frag",
+    "shaders/effects/waterripple.vert"
+  ]
+}

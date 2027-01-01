@@ -40,7 +40,7 @@ WebView.**
   <img src="docs/assets/hub-ui.png" width="1200" alt="Wallpaper Hub main window: installed wallpapers with details and properties">
 </p>
 
-**Version:** 1.1.15 ·
+**Version:** 1.1.16 ·
 [Website](https://sunrise-valley.github.io/wallpaper-hub/) ·
 [Releases](https://github.com/Sunrise-Valley/wallpaper-hub/releases) ·
 [CHANGELOG](CHANGELOG.md) ·
@@ -83,12 +83,12 @@ glibc ≥ 2.39), from [Releases](https://github.com/Sunrise-Valley/wallpaper-hub
 
 | System | Package | Notes |
 |---|---|---|
-| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.15_amd64.deb` | apt-family universal package; no system ffmpeg/libav required |
-| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.15-1.x86_64.rpm` | dnf/zypper-family universal package; same bundled FFmpeg |
+| Debian 13 / Ubuntu 24.04–26.x / Debian forky+ | `wallpaper-hub_1.1.16_amd64.deb` | apt-family universal package; no system ffmpeg/libav required |
+| Fedora 40+ / RHEL 10+ / openSUSE | `wallpaper-hub-1.1.16-1.x86_64.rpm` | dnf/zypper-family universal package; same bundled FFmpeg |
 
 ```sh
-sudo apt install ./wallpaper-hub_1.1.15_amd64.deb
-# or: sudo dnf install ./wallpaper-hub-1.1.15-1.x86_64.rpm
+sudo apt install ./wallpaper-hub_1.1.16_amd64.deb
+# or: sudo dnf install ./wallpaper-hub-1.1.16-1.x86_64.rpm
 systemctl --user daemon-reload
 systemctl --user enable --now wallpaper-native-kernel.service wallpaper-hub.service
 ```

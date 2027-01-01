@@ -6,6 +6,15 @@ Engine's proprietary `assets` directory is never scanned or loaded at runtime.
 
 Layout:
 - `shaders/` — original GLSL compatibility shaders and helper headers.
+- `shaders/effects/`, `materials/effects/`, `effects/` — clean-room fallback
+  implementations of Wallpaper Engine 2.9 Water Overlay and the Quick Effects
+  effect presets (depth parallax, heat haze, water ripple, cloud motion, reactive
+  fog, light shafts). They are used only when the referenced resource is absent
+  from `scene.pkg`.
+- `shaders/quickeffects_common.h` — shared procedural noise/edge helpers for those effects.
+- `particles/quickeffects/`, `materials/quickeffects/` — clean-room particle presets
+  and materials for Snow, Rain, Screen drops, Dust motes and Light sparkle.
+- `quickeffects/` — Quick Effects effect-path wrappers and `README.md`.
 - `models/util/`, `materials/util/` — utility-layer descriptors and constant PNGs.
 - `materials/particle/`, `materials/gradient/`, `materials/util/noise.png`,
   `materials/util/perlin_256.png` — compatibility textures rebuilt from decoded

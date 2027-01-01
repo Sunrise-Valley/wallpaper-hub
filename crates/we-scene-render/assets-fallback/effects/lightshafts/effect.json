@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "replacementkey": "lightshafts",
+  "name": "ui_editor_effect_light_shafts_title",
+  "description": "ui_editor_effect_light_shafts_description",
+  "group": "colorize",
+  "passes": [{"material": "materials/effects/lightshafts.json"}],
+  "dependencies": [
+    "materials/effects/lightshafts.json",
+    "shaders/effects/lightshafts.frag",
+    "shaders/effects/lightshafts.vert"
+  ]
+}

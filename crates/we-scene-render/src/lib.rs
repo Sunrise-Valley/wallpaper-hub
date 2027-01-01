@@ -3900,6 +3900,57 @@ pub(crate) fn safe_asset_read(assets: &std::path::Path, rel: &str) -> Option<Vec
     read_file_limited(&assets.join(rel), MAX_ASSET_BYTES, "资源").ok()
 }
 
+/// Quick Effects / 内置特效在工坊包与兼容资产里的等价相对路径。
+///
+/// 2.9 的 Quick Effects 预设既可能按 `quickeffects/<名>/effect.json` 引用效果，
+/// 也可能按旧的 `particles/presets/...`、`materials/presets/...` 引用粒子/材质；
+/// 内置兼容资产统一使用标准 effect 路径（`effects/...`、`materials/effects/...`）
+/// 或 `particles/quickeffects/...`、`materials/quickeffects/...`。这里只做等价
+/// 路径回退，不改变包内优先顺序。
+fn fallback_asset_candidates(rel: &str) -> Vec<String> {
+    let mut out = vec![rel.to_string()];
+    if let Some(rest) = rel.strip_prefix("particles/presets/") {
+        out.push(format!("particles/quickeffects/{rest}"));
+    }
+    if let Some(rest) = rel.strip_prefix("materials/presets/") {
+        out.push(format!("materials/quickeffects/{rest}"));
+    }
+    if let Some(rest) = rel.strip_prefix("materials/quickeffects/") {
+        out.push(format!("materials/effects/{rest}"));
+    }
+    if let Some(rest) = rel.strip_prefix("quickeffects/") {
+        if let Some(name) = rest.strip_suffix("/effect.json") {
+            if name == "underwater" {
+                out.push("effects/wateroverlay/effect.json".to_string());
+            }
+            out.push(format!("effects/{name}/effect.json"));
+        }
+    }
+    out
+}
+
+/// 读一个小型文本/JSON 资源：`scene.pkg` 优先，包内没有时回退到内置兼容资产
+/// （含 Quick Effects 等价路径）。包内条目大小同样受 `MAX_ASSET_BYTES` 限制。
+pub(crate) fn read_pkg_or_asset(
+    pkg: &we_scene::pkg::Pkg,
+    pkg_bytes: &[u8],
+    assets: &std::path::Path,
+    rel: &str,
+) -> Option<Vec<u8>> {
+    if let Some(b) = pkg.get(pkg_bytes, rel) {
+        if b.len() as u64 <= MAX_ASSET_BYTES {
+            return Some(b.to_vec());
+        }
+        return None;
+    }
+    for cand in fallback_asset_candidates(rel) {
+        if let Some(v) = safe_asset_read(assets, &cand) {
+            return Some(v);
+        }
+    }
+    None
+}
+
 /// 材质/贴图的相对路径：只允许 `materials/<安全相对路径>.<ext>`。
 fn material_rel(name: &str, ext: &str) -> Option<String> {
     if name.is_empty() {
@@ -5349,9 +5400,10 @@ impl SceneRenderer {
         let pdbg = std::env::var_os("WE_DEBUG_PARTICLES_BUILD").is_some();
         let particle_legacy = std::env::var("WE_PARTICLE_LEGACY").ok().as_deref() == Some("1");
         // 材质 → shader + 贴图 + 混合 + 作者颜色
-        let mat_raw = pkg.get(pkg_bytes, &preset.material);
+        let mat_raw = read_pkg_or_asset(pkg, pkg_bytes, assets, &preset.material);
         // 作者颜色：直接看原始 JSON ⇒ 不用给 `shader::MaterialPass` 加字段。
         let mat_rgb = mat_raw
+            .as_deref()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
             .and_then(|v| particle_material_color_json(&v));
         // ★ 逐级继承链（`WE_PARTICLE_MATERIAL_COLOR` 默认）：对象 color → preset
@@ -5369,6 +5421,7 @@ impl SceneRenderer {
         let base_explicit = base_tint.is_some();
         let base_rgb = base_tint.unwrap_or([1.0, 1.0, 1.0]);
         let (shader_name, tex_name, additive, pmat_combos) = match mat_raw
+            .as_deref()
             .and_then(|b| we_scene::json::from_slice::<shader::MaterialFile>(b).ok())
             .and_then(|m| m.passes.into_iter().next())
         {
@@ -9089,8 +9142,8 @@ void main() {
             // 只对「带 localeffects 的透传层」生效：`blur`/`tint`/`scroll` 那些
             // （group = blur/colorize/animate）本来就是整屏后处理，语义没变，不许动。
             let has_localeffect = obj.effects.iter().any(|e| {
-                pkg.get(pkg_bytes, &e.file)
-                    .and_then(|b| we_scene::json::from_slice::<shader::EffectFile>(b).ok())
+                read_pkg_or_asset(pkg, pkg_bytes, assets, &e.file)
+                    .and_then(|b| we_scene::json::from_slice::<shader::EffectFile>(&b).ok())
                     .map(|ef| ef.group == "localeffects")
                     .unwrap_or(false)
             });
@@ -10016,16 +10069,16 @@ void main() {
                     }
                     continue;
                 }
-                let Some(ef_bytes) = pkg.get(pkg_bytes, &eff.file) else {
+                let Some(ef_bytes) = read_pkg_or_asset(pkg, pkg_bytes, assets, &eff.file) else {
                     self.note_skipped(
                         &eff.file,
-                        "特效文件在包里找不到（也无 assets 回退）⇒ 整个特效不参与合成",
+                        "特效文件在包里和内置兼容资产里都找不到 ⇒ 整个特效不参与合成",
                         None,
                     );
                     continue;
                 };
                 let ef: shader::EffectFile =
-                    match we_scene::json::from_slice::<shader::EffectFile>(ef_bytes) {
+                    match we_scene::json::from_slice::<shader::EffectFile>(&ef_bytes) {
                         Ok(ef) => ef,
                         Err(e) => {
                             // 必须带上 serde 的**原文**（含 `file:line:col`）：光说"字段形态
@@ -10087,16 +10140,16 @@ void main() {
 
                 for (i, ep) in ef.passes.iter().enumerate() {
                     let ov = eff.passes.get(i);
-                    let Some(ebb) = pkg.get(pkg_bytes, &ep.material) else {
+                    let Some(ebb) = read_pkg_or_asset(pkg, pkg_bytes, assets, &ep.material) else {
                         self.note_skipped(
                             &eff.file,
-                            &format!("趟材质 {} 在包里找不到", ep.material),
+                            &format!("趟材质 {} 在包里和内置兼容资产里都找不到", ep.material),
                             Some(i),
                         );
                         continue;
                     };
                     let em: shader::MaterialFile =
-                        match we_scene::json::from_slice::<shader::MaterialFile>(ebb) {
+                        match we_scene::json::from_slice::<shader::MaterialFile>(&ebb) {
                             Ok(m) => m,
                             Err(e) => {
                                 self.note_skipped(
@@ -12398,15 +12451,15 @@ void main() {
             let Some(pdef) = obj.particle.as_ref().and_then(|v| v.as_str()) else {
                 continue;
             };
-            let Some(pb) = pkg.get(pkg_bytes, pdef) else {
+            let Some(pb) = read_pkg_or_asset(pkg, pkg_bytes, assets, pdef) else {
                 if pdbg {
-                    eprintln!("[粒子跳过] {}：包里找不到预设 {pdef}", obj.name);
+                    eprintln!("[粒子跳过] {}：包和内置兼容资产里都找不到预设 {pdef}", obj.name);
                 }
                 continue;
             };
-            let Ok(preset) = we_scene::json::from_slice::<particles::ParticlePreset>(pb) else {
+            let Ok(preset) = we_scene::json::from_slice::<particles::ParticlePreset>(&pb) else {
                 if pdbg {
-                    let why = we_scene::json::from_slice::<particles::ParticlePreset>(pb)
+                    let why = we_scene::json::from_slice::<particles::ParticlePreset>(&pb)
                         .err()
                         .map(|e| e.to_string())
                         .unwrap_or_default();
@@ -12843,13 +12896,13 @@ void main() {
                     }
                     continue;
                 }
-                let Some(cb) = pkg.get(pkg_bytes, &ch.name) else {
+                let Some(cb) = read_pkg_or_asset(pkg, pkg_bytes, assets, &ch.name) else {
                     if pdbg {
-                        eprintln!("[粒子子层] {} -> {}：包里找不到子预设", obj.name, ch.name);
+                        eprintln!("[粒子子层] {} -> {}：包和内置兼容资产里都找不到子预设", obj.name, ch.name);
                     }
                     continue;
                 };
-                let Ok(mut cpreset) = we_scene::json::from_slice::<particles::ParticlePreset>(cb) else {
+                let Ok(mut cpreset) = we_scene::json::from_slice::<particles::ParticlePreset>(&cb) else {
                     if pdbg {
                         eprintln!("[粒子子层] {} -> {}：子预设解析失败", obj.name, ch.name);
                     }
@@ -14063,20 +14116,18 @@ void main() {
         };
 
         // ① 首个特效的首趟：从材质 + 趟覆盖里取四角点与常量
-        let ef_bytes = pkg
-            .get(pkg_bytes, &first.file)
-            .ok_or_else(|| format!("包里没有 {}", first.file))?;
-        let ef = we_scene::json::from_slice::<shader::EffectFile>(ef_bytes)
+        let ef_bytes = read_pkg_or_asset(pkg, pkg_bytes, assets, &first.file)
+            .ok_or_else(|| format!("包里和内置兼容资产里都没有 {}", first.file))?;
+        let ef = we_scene::json::from_slice::<shader::EffectFile>(&ef_bytes)
             .map_err(|e| format!("{} 解析失败：{e}", first.file))?;
         let ep = ef
             .passes
             .first()
             .ok_or_else(|| "首个特效没有趟".to_string())?;
         let ov = first.passes.first();
-        let mat_bytes = pkg
-            .get(pkg_bytes, &ep.material)
-            .ok_or_else(|| format!("包里没有 {}", ep.material))?;
-        let mat = we_scene::json::from_slice::<shader::MaterialFile>(mat_bytes)
+        let mat_bytes = read_pkg_or_asset(pkg, pkg_bytes, assets, &ep.material)
+            .ok_or_else(|| format!("包里和内置兼容资产里都没有 {}", ep.material))?;
+        let mat = we_scene::json::from_slice::<shader::MaterialFile>(&mat_bytes)
             .map_err(|e| format!("{} 解析失败：{e}", ep.material))?;
         let _mp = mat
             .passes
@@ -14115,20 +14166,18 @@ void main() {
         let quads = [corner(p0), corner(p1), corner(p2), corner(p3)];
 
         // ③ 底图材质 = 最后一个特效的（+ 它的趟覆盖），组合也取它的
-        let le_bytes = pkg
-            .get(pkg_bytes, &last.file)
-            .ok_or_else(|| format!("包里没有 {}", last.file))?;
-        let lef = we_scene::json::from_slice::<shader::EffectFile>(le_bytes)
+        let le_bytes = read_pkg_or_asset(pkg, pkg_bytes, assets, &last.file)
+            .ok_or_else(|| format!("包里和内置兼容资产里都没有 {}", last.file))?;
+        let lef = we_scene::json::from_slice::<shader::EffectFile>(&le_bytes)
             .map_err(|e| format!("{} 解析失败：{e}", last.file))?;
         let lep = lef
             .passes
             .last()
             .ok_or_else(|| "最后一个特效没有趟".to_string())?;
         let lov = last.passes.last();
-        let lmat_bytes = pkg
-            .get(pkg_bytes, &lep.material)
-            .ok_or_else(|| format!("包里没有 {}", lep.material))?;
-        let lmat = we_scene::json::from_slice::<shader::MaterialFile>(lmat_bytes)
+        let lmat_bytes = read_pkg_or_asset(pkg, pkg_bytes, assets, &lep.material)
+            .ok_or_else(|| format!("包里和内置兼容资产里都没有 {}", lep.material))?;
+        let lmat = we_scene::json::from_slice::<shader::MaterialFile>(&lmat_bytes)
             .map_err(|e| format!("{} 解析失败：{e}", lep.material))?;
         let lmp = lmat
             .passes
@@ -21371,13 +21420,149 @@ mod fallback_asset_tests {
     }
 
     #[test]
+    fn fallback_assets_ship_water_overlay_and_quick_effects() {
+        let dir = SceneRenderer::fallback_assets();
+        for rel in [
+            "shaders/quickeffects_common.h",
+            "effects/wateroverlay/effect.json",
+            "materials/effects/wateroverlay.json",
+            "shaders/effects/wateroverlay.vert",
+            "shaders/effects/wateroverlay.frag",
+            "effects/heathaze/effect.json",
+            "materials/effects/heathaze.json",
+            "shaders/effects/heathaze.vert",
+            "shaders/effects/heathaze.frag",
+            "effects/waterripple/effect.json",
+            "materials/effects/waterripple.json",
+            "shaders/effects/waterripple.vert",
+            "shaders/effects/waterripple.frag",
+            "effects/cloudmotion/effect.json",
+            "materials/effects/cloudmotion.json",
+            "shaders/effects/cloudmotion.vert",
+            "shaders/effects/cloudmotion.frag",
+            "effects/reactivefog/effect.json",
+            "materials/effects/reactivefog.json",
+            "shaders/effects/reactivefog.vert",
+            "shaders/effects/reactivefog.frag",
+            "effects/depthparallax/effect.json",
+            "materials/effects/depthparallax.json",
+            "shaders/effects/depthparallax.vert",
+            "shaders/effects/depthparallax.frag",
+            "effects/lightshafts/effect.json",
+            "materials/effects/lightshafts.json",
+            "shaders/effects/lightshafts.vert",
+            "shaders/effects/lightshafts.frag",
+            "quickeffects/underwater/effect.json",
+            "quickeffects/waterripple/effect.json",
+            "quickeffects/heathaze/effect.json",
+            "quickeffects/cloudmotion/effect.json",
+            "quickeffects/reactivefog/effect.json",
+            "quickeffects/lightshafts/effect.json",
+            "quickeffects/depthparallax/effect.json",
+            "quickeffects/README.md",
+            "particles/quickeffects/snowperspective.json",
+            "particles/quickeffects/rainperspective.json",
+            "particles/quickeffects/screendrops.json",
+            "particles/quickeffects/dustmotes.json",
+            "particles/quickeffects/lightsparkle.json",
+            "materials/quickeffects/snowperspective.json",
+            "materials/quickeffects/rainperspective.json",
+            "materials/quickeffects/screendrops.json",
+            "materials/quickeffects/dustmotes.json",
+            "materials/quickeffects/lightsparkle.json",
+        ] {
+            assert!(
+                dir.join(rel).is_file(),
+                "new fallback asset missing: {}",
+                dir.join(rel).display()
+            );
+        }
+        // Every fallback effect/material JSON must parse with the same parsers the renderer uses.
+        for name in ["wateroverlay", "heathaze", "waterripple", "cloudmotion", "reactivefog", "depthparallax", "lightshafts"] {
+            let ef = std::fs::read(dir.join(format!("effects/{name}/effect.json"))).unwrap();
+            let ef: shader::EffectFile = we_scene::json::from_slice(&ef).expect("effect.json parses");
+            assert!(!ef.passes.is_empty(), "{name}: effect has no passes");
+            let mat = std::fs::read(dir.join(format!("materials/effects/{name}.json"))).unwrap();
+            let mat: shader::MaterialFile = we_scene::json::from_slice(&mat).expect("material parses");
+            assert!(!mat.passes.is_empty(), "{name}: material has no passes");
+        }
+        // Water Overlay parameter keys accepted by the fallback shader (including `speed`
+        // alias for `animationspeed`).
+        let raw = std::fs::read_to_string(dir.join("shaders/effects/wateroverlay.frag")).unwrap();
+        let meta = shader::parse_shader_meta(&raw);
+        for key in ["scale", "strength", "animationspeed", "speed"] {
+            assert!(
+                shader::find_uniform_for_key(&meta, key).is_some(),
+                "wateroverlay shader should accept parameter key {key}"
+            );
+        }
+        assert!(
+            meta.uniforms.iter().any(|u| u.combo == "MASK"),
+            "wateroverlay mask sampler must declare combo MASK"
+        );
+        // Quick Effects particle presets must parse and spawn particles with the real parser.
+        for name in ["snowperspective", "rainperspective", "screendrops", "dustmotes", "lightsparkle"] {
+            let raw = std::fs::read(dir.join(format!("particles/quickeffects/{name}.json"))).unwrap();
+            let preset: particles::ParticlePreset =
+                we_scene::json::from_slice(&raw).expect("particle preset parses");
+            let mut ps = particles::ParticleSystem::new(
+                preset,
+                [640.0, 360.0, 0.0],
+                [1.0, 1.0],
+                &particles::InstanceOverride::default(),
+                1,
+            );
+            for _ in 0..120 {
+                ps.update(1.0 / 30.0);
+            }
+            assert!(ps.count() > 0, "quick effect particle preset {name} should spawn particles");
+        }
+    }
+
+    #[test]
+    fn fallback_asset_aliases_cover_quick_effect_paths() {
+        let c = |rel: &str| fallback_asset_candidates(rel);
+        assert!(c("particles/presets/snowperspective.json")
+            .contains(&"particles/quickeffects/snowperspective.json".to_string()));
+        assert!(c("materials/presets/snowperspective.json")
+            .contains(&"materials/quickeffects/snowperspective.json".to_string()));
+        assert!(c("materials/quickeffects/waterripple.json")
+            .contains(&"materials/effects/waterripple.json".to_string()));
+        assert!(c("quickeffects/waterripple/effect.json")
+            .contains(&"effects/waterripple/effect.json".to_string()));
+        assert!(c("quickeffects/underwater/effect.json")
+            .contains(&"effects/wateroverlay/effect.json".to_string()));
+    }
+
+    #[test]
     fn fallback_assets_contain_only_clean_room_metadata_and_pngs() {
         let dir = SceneRenderer::fallback_assets();
-        for official_only in ["datasets", "effects", "fonts", "presets"] {
+        for official_only in ["datasets", "fonts", "presets"] {
             assert!(!dir.join(official_only).exists(), "unexpected official dir: {official_only}");
         }
+        // `effects/` may only hold the clean-room fallback effects documented in
+        // `quickeffects/README.md`; no arbitrary official asset tree is shipped.
+        let mut effects: Vec<String> = std::fs::read_dir(dir.join("effects"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        effects.sort();
+        assert_eq!(
+            effects,
+            vec![
+                "cloudmotion",
+                "depthparallax",
+                "heathaze",
+                "lightshafts",
+                "reactivefog",
+                "wateroverlay",
+                "waterripple"
+            ]
+        );
         // Only clean-room utility descriptors and generated PNG/JSON textures live here.
-        for sub in ["models", "materials", "shaders"] {
+        for sub in ["models", "materials", "shaders", "effects", "particles", "quickeffects"] {
             let root = dir.join(sub);
             if !root.exists() {
                 continue;

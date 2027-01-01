@@ -2,6 +2,13 @@
 
 本文件记录 2026-12-13 评估后**已确认**的修改与后续待办。已实施的逐项勾掉；每项带验收标准。
 
+## 已完成（包含在 v1.1.16）
+
+- **发布准备（2027-01-01）**：版本号升至 `1.1.16`；在 Ubuntu 24.04 沙箱构建通用 deb `wallpaper-hub_1.1.16_amd64.deb`（`7bdb1524…`，glibc ≥ 2.39，145 个 fallback 资产文件）并在 Fedora 42 Docker 构建通用 RPM `wallpaper-hub-1.1.16-1.x86_64.rpm`（`45221a09…`）；AppStream/desktop 校验与解包版本检查通过。测试：`we-core` 18 passed（1 ignored）、`we-protocol` 7、`we-scene` 45、`we-scene-render` 349、`we-native` 129、`wallpaper-hub` 237 passed（6 ignored）。
+- **Wallpaper Engine 2.9 兼容回退（Water Overlay / Quick Effects）**：新增 Water Overlay 内置兼容效果与 12 个 Quick Effects 文档预设的效果/粒子/材质回退资产；渲染器对特效定义、特效材质、粒子预设与粒子材质支持 pkg → 内置兼容资产回退及 Quick Effects 等价路径别名；合成场景离线渲染 0 跳过，粒子预设在真实解析器中可生成粒子。
+- **最大化/锁屏黑屏修复**：frame 回调超时且有最大化/全屏窗口盖住壁纸时在提交前冻结，不再把 `eglSwapBuffers` 永久阻塞；表面关闭重建不再从兜底深灰淡入；`[状态]`/`[done]` 刷屏日志改为 `WE_DEBUG_WINDOWS=1` 开启。本地安装验证最大化低帧模式 `commit_pending_ms=0`、无 worker 重启。
+- **配速防误降帧**：自适应降档只在自身渲染持续超载时触发；相位校准改为固定排空 30 个间隔后开始 Probe，校准失败后停止自动重扫。
+
 ## 已完成（包含在 v1.1.15）
 
 - **发布准备（2026-12-25）**：版本号升至 `1.1.15`；构建通用 deb `wallpaper-hub_1.1.15_amd64.deb`（`43f4597d…`，glibc ≥ 2.39）与 `wallpaper-hub-1.1.15-1.x86_64.rpm`（`6cee844b…`）。测试：`we-core` 18 passed（1 ignored）、`we-protocol` 7、`we-scene` 45、`we-scene-render` 347、`we-native` 127、`wallpaper-hub` 237 passed（6 ignored）。

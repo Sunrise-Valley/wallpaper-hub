@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "replacementkey": "heathaze",
+  "name": "ui_editor_effect_heat_haze_title",
+  "description": "ui_editor_effect_heat_haze_description",
+  "group": "animate",
+  "passes": [{"material": "materials/effects/heathaze.json"}],
+  "dependencies": [
+    "materials/effects/heathaze.json",
+    "shaders/effects/heathaze.frag",
+    "shaders/effects/heathaze.vert"
+  ]
+}

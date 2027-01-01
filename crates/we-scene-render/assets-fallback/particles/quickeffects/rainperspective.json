@@ -1,0 +1,59 @@
+{
+  "material": "materials/quickeffects/rainperspective.json",
+  "maxcount": 640,
+  "starttime": 1,
+  "emitter": [
+    {
+      "name": "boxrandom",
+      "origin": "0 0 0",
+      "directions": "1 1 0",
+      "distancemin": "0 0 0",
+      "distancemax": "1500 900 0",
+      "rate": 480
+    }
+  ],
+  "initializer": [
+    {
+      "name": "lifetimerandom",
+      "min": 0.45,
+      "max": 0.85
+    },
+    {
+      "name": "sizerandom",
+      "min": 10,
+      "max": 22
+    },
+    {
+      "name": "velocityrandom",
+      "min": "-140 -2300 0",
+      "max": "-30 -1500 0"
+    },
+    {
+      "name": "colorrandom",
+      "min": "170 205 235",
+      "max": "230 240 255"
+    },
+    {
+      "name": "alpharandom",
+      "min": 0.25,
+      "max": 0.7
+    }
+  ],
+  "operator": [
+    {
+      "name": "movement",
+      "gravity": "0 0 0",
+      "drag": 0.0
+    },
+    {
+      "name": "alphafade",
+      "fadeintime": 0.08,
+      "fadeouttime": 0.9
+    }
+  ],
+  "renderer": [
+    {
+      "name": "sprite"
+    }
+  ]
+}

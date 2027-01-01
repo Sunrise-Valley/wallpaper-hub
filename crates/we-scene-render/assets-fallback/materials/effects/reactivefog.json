@@ -1,0 +1,9 @@
+{
+  "passes": [{
+    "shader": "effects/reactivefog",
+    "blending": "normal",
+    "depthtest": "disabled",
+    "depthwrite": "disabled",
+    "cullmode": "nocull"
+  }]
+}

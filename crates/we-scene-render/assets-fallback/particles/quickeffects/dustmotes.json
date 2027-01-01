@@ -1,0 +1,69 @@
+{
+  "material": "materials/quickeffects/dustmotes.json",
+  "maxcount": 160,
+  "starttime": 5,
+  "emitter": [
+    {
+      "name": "boxrandom",
+      "origin": "0 0 0",
+      "directions": "1 1 0",
+      "distancemin": "0 0 0",
+      "distancemax": "1450 820 0",
+      "rate": 22
+    }
+  ],
+  "initializer": [
+    {
+      "name": "lifetimerandom",
+      "min": 6,
+      "max": 12
+    },
+    {
+      "name": "sizerandom",
+      "min": 5,
+      "max": 13
+    },
+    {
+      "name": "velocityrandom",
+      "min": "-9 -5 0",
+      "max": "9 9 0"
+    },
+    {
+      "name": "colorrandom",
+      "min": "200 185 140",
+      "max": "255 240 195"
+    },
+    {
+      "name": "alpharandom",
+      "min": 0.25,
+      "max": 0.7
+    }
+  ],
+  "operator": [
+    {
+      "name": "movement",
+      "gravity": "0 0 0",
+      "drag": 0.6
+    },
+    {
+      "name": "oscillateposition",
+      "mask": "1 1 0",
+      "scalemin": 8,
+      "scalemax": 18,
+      "frequencymin": 0.25,
+      "frequencymax": 0.6,
+      "phasemin": 0,
+      "phasemax": 1
+    },
+    {
+      "name": "alphafade",
+      "fadeintime": 0.2,
+      "fadeouttime": 0.8
+    }
+  ],
+  "renderer": [
+    {
+      "name": "sprite"
+    }
+  ]
+}

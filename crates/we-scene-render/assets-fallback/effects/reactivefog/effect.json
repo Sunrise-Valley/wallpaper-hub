@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "replacementkey": "reactivefog",
+  "name": "ui_editor_effect_reactive_fog_title",
+  "description": "ui_editor_effect_reactive_fog_description",
+  "group": "colorize",
+  "passes": [{"material": "materials/effects/reactivefog.json"}],
+  "dependencies": [
+    "materials/effects/reactivefog.json",
+    "shaders/effects/reactivefog.frag",
+    "shaders/effects/reactivefog.vert"
+  ]
+}

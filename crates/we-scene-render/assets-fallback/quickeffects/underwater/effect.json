@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "replacementkey": "underwater",
+  "name": "ui_editor_quickeffect_underwater_title",
+  "description": "ui_editor_quickeffect_underwater_description",
+  "group": "animate",
+  "passes": [{"material": "materials/effects/wateroverlay.json"}],
+  "dependencies": [
+    "materials/effects/wateroverlay.json",
+    "shaders/effects/wateroverlay.frag",
+    "shaders/effects/wateroverlay.vert"
+  ]
+}
